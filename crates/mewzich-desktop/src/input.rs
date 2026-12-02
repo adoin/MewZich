@@ -365,7 +365,7 @@ impl Render for TextInput {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, w, cx| {
-                    this.focus.focus(w);
+                    this.focus.focus(w, cx);
                     let pos = this.hit(e.position);
                     this.move_to(pos, e.modifiers.shift, cx);
                     this.selecting = true;
@@ -447,7 +447,14 @@ impl Render for TextInput {
                                     hsla(state.color.h, state.color.s, state.color.l, 0.20),
                                 ));
                             }
-                            let _ = state.line.paint(origin, px(24.), window, cx);
+                            let _ = state.line.paint(
+                                origin,
+                                px(24.),
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
                             if state.focused && state.selection.is_empty() {
                                 window.paint_quad(fill(
                                     Bounds::new(

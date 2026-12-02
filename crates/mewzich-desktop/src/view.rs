@@ -66,14 +66,14 @@ fn disc(p: Palette, diameter: f32) -> Div {
 }
 impl MusicApp {
     fn sidebar(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        div()
-            .w(px(158.))
+        theme::raised(p)
+            .w(px(176.))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .gap_6()
+            .px_3()
             .py_3()
-            .pr_2()
             .child(
                 div()
                     .flex()
@@ -455,7 +455,7 @@ impl MusicApp {
                                 .collect::<Vec<_>>()
                         }),
                     )
-                    .track_scroll(self.list_scroll.clone())
+                    .track_scroll(&self.list_scroll)
                     .size_full(),
                 ),
             );
@@ -805,7 +805,7 @@ impl Render for MusicApp {
         window.set_background_appearance(WindowBackgroundAppearance::Blurred);
         let page_alpha = self.transition(self.page_started);
         if self.focus_settings {
-            self.focus.focus(window);
+            self.focus.focus(window, cx);
             self.focus_settings = false;
         }
         self.query.update(cx, |input, _| input.palette = p);
@@ -815,7 +815,7 @@ impl Render for MusicApp {
             .size_full()
             .rounded(px(22.))
             .overflow_hidden()
-            .bg(p.background().opacity(0.72))
+            .bg(p.background().opacity(0.12))
             .text_color(p.text())
             .text_size(px(14.))
             .font_family(if cfg!(target_os = "windows") {
@@ -957,7 +957,7 @@ impl Render for MusicApp {
                     .bg(p.overlay())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
-                        theme::raised(p)
+                        theme::glass_surface(p, 18.)
                             .w(px(430.))
                             .p_6()
                             .flex()

@@ -7,7 +7,7 @@ resolver = "2"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-rust-version = "1.88"
+rust-version = "1.98"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -26,3 +26,5 @@ incremental = false
 codegen-units = 1
 lto = false
 strip = "debuginfo"
+[patch.crates-io]
+gpui = { git = "https://github.com/cradiy/gpui-fusion", rev = "343388927459765a6b91b33f4e01b792150aaf18"}

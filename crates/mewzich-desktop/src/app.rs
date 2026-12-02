@@ -174,7 +174,9 @@ impl MusicApp {
                 }) else {
                     break;
                 };
-                Timer::after(Duration::from_millis(delay)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
             }
         })
         .detach();

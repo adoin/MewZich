@@ -18,7 +18,7 @@ impl MusicApp {
         };
         div().id("modal-backdrop").absolute().inset_0().flex().items_center().justify_center().p_5().bg(p.overlay()).opacity(alpha)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_settings(cx)))
-            .child(theme::raised(p).id("settings-dialog").relative().top(px(14. * (1. - alpha))).w(px(680.)).max_h(relative(0.94)).p_6().flex().flex_col().gap_4()
+            .child(theme::glass_surface(p, 18.).id("settings-dialog").relative().top(px(14. * (1. - alpha))).w(px(680.)).max_h(relative(0.94)).p_6().flex().flex_col().gap_4()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(div().flex().items_center().justify_between().flex_shrink_0().child(heading("把空间调成你的样子"))
                     .child(theme::button("close-settings", "完成", p, false).py_2().on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)))))

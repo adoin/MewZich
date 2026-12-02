@@ -1,5 +1,6 @@
 use gpui::{prelude::*, *};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Theme {
@@ -86,6 +87,14 @@ impl Palette {
             self.light(0.34, 0.14),
         )
     }
+    pub fn glass_edge(self) -> Hsla {
+        hsla(
+            self.hue / 360.,
+            self.light(0.06, 0.08),
+            self.light(0.99, 0.92),
+            self.light(0.66, 0.30),
+        )
+    }
     pub fn raised(self) -> Vec<BoxShadow> {
         vec![
             shadow(self.shade(), 3., 4., 10.),
@@ -105,19 +114,48 @@ fn shadow(color: Hsla, x: f32, y: f32, blur: f32) -> BoxShadow {
         offset: point(px(x), px(y)),
         blur_radius: px(blur),
         spread_radius: px(0.),
+        inset: false,
     }
 }
 
 pub fn raised(palette: Palette) -> Div {
-    div()
-        .relative()
-        .rounded(px(18.))
-        .bg(palette.surface())
-        .shadow(palette.raised())
+    glass_surface(palette, 18.)
 }
 
 pub fn recessed(palette: Palette) -> Div {
-    div().relative().rounded(px(14.)).bg(palette.well())
+    div()
+        .relative()
+        .rounded(px(14.))
+        .bg(palette.well().opacity(palette.light(0.36, 0.46)))
+        .border_1()
+        .border_color(palette.glass_edge().opacity(0.55))
+}
+pub fn glass_surface(palette: Palette, radius: f32) -> Div {
+    static SHADER: OnceLock<BackdropShader> = OnceLock::new();
+    let shader = SHADER
+        .get_or_init(|| {
+            BackdropShader::wgsl(include_str!("liquid_glass.wgsl")).with_gaussian_blur()
+        })
+        .clone();
+
+    div()
+        .relative()
+        .rounded(px(radius))
+        .bg(palette.surface().opacity(palette.light(0.72, 0.66)))
+        .border_1()
+        .border_color(palette.glass_edge())
+        .shadow(palette.raised())
+        .on_paint_before_children(move |bounds, _, window, _| {
+            let scale = window.raster_scale_factor();
+            let uniforms =
+                EffectUniforms::new().with_slot(0, [radius * scale, 11. * scale, 22. * scale, 0.]);
+            window.paint_backdrop_effect(
+                PaintBackdropEffect::new(bounds, px(20.), shader.clone())
+                    .uniforms(uniforms)
+                    .corner_radii(Corners::all(px(radius)))
+                    .opacity(0.98),
+            );
+        })
 }
 
 pub fn button(
@@ -140,7 +178,7 @@ pub fn button(
         .bg(if active {
             palette.accent()
         } else {
-            palette.surface()
+            palette.surface().opacity(palette.light(0.40, 0.46))
         })
         .text_color(if active {
             palette.on_accent()
@@ -152,7 +190,7 @@ pub fn button(
             style.bg(if active {
                 palette.hsl(0.55, palette.accent().l + 0.04)
             } else {
-                palette.hover()
+                palette.hover().opacity(0.72)
             })
         })
         .child(label)
