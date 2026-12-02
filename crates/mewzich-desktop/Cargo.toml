@@ -1,0 +1,36 @@
+[package]
+name = "mewzich-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "mewzich"
+path = "src/main.rs"
+
+[dependencies]
+mewzich-core = { path = "../mewzich-core" }
+mewzich-decoder-sdk = { path = "../mewzich-decoder-sdk" }
+gpui = { version = "=0.2.2", default-features = false }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rodio = { version = "=0.20.1", default-features = false, features = ["symphonia-all", "symphonia-alac", "symphonia-aiff"] }
+directories = "6"
+tempfile = "3"
+sha2 = "0.10"
+unicode-segmentation = "1"
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["font-kit"] }
+keyring = { version = "3", default-features = false, features = ["apple-native"] }
+
+[build-dependencies]
+embed-resource = "3.0.12"

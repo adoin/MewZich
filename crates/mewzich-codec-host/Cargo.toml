@@ -1,0 +1,14 @@
+[package]
+name = "mewzich-codec-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "mewzich-codec-host"
+path = "src/main.rs"
+
+[dependencies]
+mewzich-decoder-sdk = { path = "../mewzich-decoder-sdk" }
+libloading = "0.8"

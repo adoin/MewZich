@@ -1,0 +1,86 @@
+name: Desktop release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing vVERSION tag aligned with Cargo workspace version
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+env:
+  CARGO_BUILD_JOBS: '1'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+            target: x86_64-pc-windows-msvc
+          - os: macos-14
+            platform: macos-arm64
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - name: Check exact tag and workspace version
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?ms)^\[workspace\.package\]\s*.*?^version\s*=\s*"([^"]+)"').Groups[1].Value
+          if ($env:RELEASE_TAG -cne "v$version") { throw 'Tag/workspace version mismatch' }
+          git show-ref --verify "refs/tags/$env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) { throw 'Existing release tag required' }
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.96.0'
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --locked --jobs 1 --target ${{ matrix.target }} -p mewzich-desktop -p mewzich-codec-host
+      - shell: pwsh
+        run: ./scripts/package.ps1 -Platform '${{ matrix.platform }}' -Version $env:RELEASE_VERSION -TargetDirectory 'target/${{ matrix.target }}/release'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release-assets
+      - name: Verify downloads then create new release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          test "$(find . -maxdepth 1 -name '*.sha256' | wc -l)" -eq 2
+          sha256sum -c ./*.sha256
+          # Distinguish 404 from auth/network failure; never edit or overwrite a release.
+          status=$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --include 2>&1) && { echo 'Release already exists; refusing overwrite'; exit 1; }
+          echo "$status" | grep -q 'HTTP 404' || { echo 'Cannot establish release absence'; exit 1; }
+          gh release create "$RELEASE_TAG" ./* --repo "$GH_REPO" --verify-tag --title "$RELEASE_TAG" --notes 'Unsigned Windows x64 and macOS ARM64 packages. macOS app is not notarized. Keep codec-host beside the player.'

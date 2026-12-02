@@ -1,0 +1,17 @@
+# Third-party notices (initial inventory)
+
+This is a focused attribution inventory, not a complete dependency or license audit. A release must retain the applicable license texts and copyright notices from the actual resolved source packages, including transitive dependencies. Cargo.lock fixes versions and checksums; it does not contain all license terms.
+
+## GPUI / native input example
+
+The desktop manifest pins `gpui = 0.2.2`, from the Zed Industries GPUI project (Apache-2.0). The native text-input / IME approach in `crates/mewzich-desktop/src/input.rs` is adapted from the official GPUI `examples/input.rs`, as its source header records. Attribution: Zed Industries and the relevant GPUI contributors. Upstream project: `https://github.com/zed-industries/zed`, GPUI crate and its official examples. Preserve upstream Apache-2.0 notices and license text when redistributing covered material. Local styling and application integration are maintained here.
+
+## rodio
+
+The desktop manifest pins `rodio = 0.20.1` (RustAudio project, `https://github.com/RustAudio/rodio`). The expected upstream package license expression is `MIT OR Apache-2.0`; use the license expression and texts shipped in the **actual resolved 0.20.1 package** as authority, and retain the chosen license and required notices. This maintenance pass found the local registry index but no downloaded rodio source/archive to confirm its full license metadata or texts, so that release verification remains open. No claim is made that all audio codecs or transitive dependencies share those terms.
+
+## Architecture references and third-party decoders
+
+`ultra-bar` and `ultra-bar-plugins` informed architectural choices only. No overall LICENSE was identified in the supplied reference context; this is not permission to copy their implementations. Resource control, packaging, and workflow glue here are independently written. Existing user changes in reference repositories are outside this maintenance scope.
+
+No foobar implementation or binary is licensed for inclusion merely by naming an interface. Before adding any third-party decoder, review its repository/file licenses, attribution, codec patents where applicable, redistribution conditions and any separately licensed SDK. Prefer independent implementation against documented interfaces when copying is not authorized. This file is not legal clearance for an unreviewed dependency or binary.

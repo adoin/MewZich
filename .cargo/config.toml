@@ -1,0 +1,9 @@
+[build]
+jobs = 1
+
+[env]
+CARGO_INCREMENTAL = "0"
+
+[alias]
+check-core = "check -p mewzich-core -j 1"
+check-desktop = "check -p mewzich-desktop -j 1"

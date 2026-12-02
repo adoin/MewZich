@@ -1,0 +1,13 @@
+{
+  "name": "mewzich-tooling",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "validate:plugins": "node sdk/validate.mjs ../MewZich-plugins",
+    "check": "node scripts/check.mjs"
+  },
+  "devDependencies": {
+    "ajv": "8.20.0"
+  }
+}
