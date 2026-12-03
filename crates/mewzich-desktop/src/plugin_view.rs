@@ -55,7 +55,7 @@ impl MusicApp {
             .flex_col()
             .gap_2()
             .when(self.lyrics.lines.is_empty(), |d| {
-                d.child(caption("歌词将在这里轻轻展开。", p))
+                d.child(caption("暂无歌词", p))
             })
             .children(
                 self.lyrics
@@ -117,7 +117,7 @@ impl MusicApp {
                         self.current
                             .as_ref()
                             .map(|t| t.name.clone())
-                            .unwrap_or_else(|| "音乐尚未开始".into()),
+                            .unwrap_or_else(|| "未在播放".into()),
                     )
                     .into_any_element(),
                 Widget::Artist => caption(
@@ -142,7 +142,7 @@ impl MusicApp {
                     } else if self.playing {
                         "正在播放"
                     } else {
-                        "等待声音"
+                        "未播放"
                     },
                     p,
                 )
@@ -211,7 +211,7 @@ impl MusicApp {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("MewZich 插件空间 · API v1"),
+                            .child("插件 · API v1"),
                     )
                     .child(
                         theme::button("reload-plugins", "重新加载", p, false)

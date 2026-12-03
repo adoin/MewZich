@@ -829,7 +829,6 @@ dependencies = [
 [[package]]
 name = "collections"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "gpui_util",
  "indexmap",
@@ -1148,7 +1147,6 @@ dependencies = [
 [[package]]
 name = "derive_refineable"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1858,7 +1856,6 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.2.2"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -1940,9 +1937,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui-icons-macros"
+version = "0.1.0"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "gpui_android"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "accesskit",
  "accesskit_android",
@@ -1962,9 +1968,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui_icons"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "gpui-icons-macros",
+]
+
+[[package]]
 name = "gpui_io"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "anyhow",
  "dirs",
@@ -1983,7 +1997,6 @@ dependencies = [
 [[package]]
 name = "gpui_linux"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2017,7 +2030,6 @@ dependencies = [
 [[package]]
 name = "gpui_macos"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -2064,7 +2076,6 @@ dependencies = [
 [[package]]
 name = "gpui_macros"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -2075,7 +2086,6 @@ dependencies = [
 [[package]]
 name = "gpui_notifications"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2107,7 +2117,6 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "console_error_panic_hook",
  "gpui",
@@ -2122,7 +2131,6 @@ dependencies = [
 [[package]]
 name = "gpui_render"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2132,7 +2140,6 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "schemars",
  "serde",
@@ -2142,7 +2149,6 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2158,7 +2164,6 @@ dependencies = [
 [[package]]
 name = "gpui_web"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "anyhow",
  "futures",
@@ -2182,7 +2187,6 @@ dependencies = [
 [[package]]
 name = "gpui_wgpu"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "anyhow",
  "ash",
@@ -2222,7 +2226,6 @@ dependencies = [
 [[package]]
 name = "gpui_windows"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -2394,7 +2397,6 @@ dependencies = [
 [[package]]
 name = "http_client"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3165,6 +3167,7 @@ dependencies = [
  "directories",
  "embed-resource",
  "gpui",
+ "gpui_icons",
  "gpui_platform",
  "keyring",
  "mewzich-core",
@@ -4529,7 +4532,6 @@ dependencies = [
 [[package]]
 name = "refineable"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "derive_refineable",
 ]
@@ -4804,7 +4806,6 @@ dependencies = [
 [[package]]
 name = "scheduler"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "async-task",
  "backtrace",
@@ -5275,7 +5276,6 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "sum_tree"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "heapless",
  "log",
@@ -6090,7 +6090,6 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 [[package]]
 name = "util_macros"
 version = "0.1.0"
-source = "git+https://github.com/cradiy/gpui-fusion?rev=343388927459765a6b91b33f4e01b792150aaf18#343388927459765a6b91b33f4e01b792150aaf18"
 dependencies = [
  "quote",
  "syn 2.0.119",

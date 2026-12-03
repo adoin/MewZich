@@ -1,0 +1,27 @@
+[package]
+name = "gpui_media_core"
+version = "0.1.0"
+publish.workspace = true
+edition.workspace = true
+license = "MIT"
+authors = ["cradiy <cradiy.rs@gmail.com>"]
+description = "Renderer-independent media sessions, decoded frames, and extraction"
+
+[dependencies]
+async-channel.workspace = true
+log.workspace = true
+url.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-video.workspace = true
+objc2-core-foundation.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+gpui_util.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+gpui_util.workspace = true
+wasm-bindgen-futures = "0.4"

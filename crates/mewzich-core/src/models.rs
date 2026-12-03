@@ -113,21 +113,33 @@ pub fn text(value: &Value, names: &[&str]) -> String {
 }
 
 fn artist(value: &Value) -> String {
-    let direct = text(value, &["singer", "artist", "author"]);
+    let direct = text(
+        value,
+        &[
+            "singer",
+            "artist",
+            "author",
+            "singername",
+            "artistName",
+            "author_name",
+        ],
+    );
     if !direct.is_empty() {
         return direct;
     }
-    ["ar", "artists", "singer"]
+    ["ar", "artists", "singer", "singers", "artist"]
         .iter()
         .find_map(|key| {
             let list = value.get(*key)?.as_array()?;
-            Some(
-                list.iter()
-                    .map(|v| text(v, &["name"]))
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" / "),
-            )
+            let names = list
+                .iter()
+                .map(|v| match v.as_str() {
+                    Some(name) => name.to_owned(),
+                    None => text(v, &["name", "singerName", "title"]),
+                })
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            (!names.is_empty()).then(|| names.join(" / "))
         })
         .unwrap_or_default()
 }
@@ -167,7 +179,10 @@ pub fn parse_track(value: &Value, platform: Platform) -> Option<Track> {
         name,
         singer: artist(value),
         album,
-        duration_secs: milliseconds.map(|v| v / 1000).or(seconds),
+        duration_secs: milliseconds.map(|v| v / 1000).or(seconds.map(|v| {
+            // Some sources put milliseconds in `duration`; no track runs 10 h.
+            if v > 36_000 { v / 1000 } else { v }
+        })),
     })
 }
 
@@ -239,6 +254,13 @@ mod tests {
         let n = parse_search(&json!({"result":{"songs":[{"id":1,"name":"歌","ar":[{"name":"人"}],"al":{"name":"专辑"},"dt":123000}]}}), Platform::Netease).unwrap();
         assert_eq!(n[0].duration_secs, Some(123));
         assert_eq!(n[0].album, "专辑");
+        let ms = parse_search(
+            &json!({"list":[{"id":"7","name":"歌","duration":294600,"singers":[{"name":"人"}]}]}),
+            Platform::Kugou,
+        )
+        .unwrap();
+        assert_eq!(ms[0].duration_secs, Some(294));
+        assert_eq!(ms[0].singer, "人");
         let q = parse_search(
             &json!({"list":[{"mid":"abc","name":"歌","singer":"人"}]}),
             Platform::Qq,

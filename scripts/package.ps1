@@ -33,6 +33,7 @@ try {
 <key>CFBundleIdentifier</key><string>io.github.adoin.mewzich</string>
 <key>CFBundleName</key><string>MewZich</string>
 <key>CFBundleExecutable</key><string>mewzich</string>
+<key>CFBundleIconFile</key><string>mewzich</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$Version</string>
 <key>CFBundleVersion</key><string>$Version</string>
@@ -40,6 +41,9 @@ try {
 </dict></plist>
 "@
         Set-Content -LiteralPath (Join-Path $destination 'MewZich.app/Contents/Info.plist') -Value $plist -Encoding utf8NoBOM
+        $resources = Join-Path $destination 'MewZich.app/Contents/Resources'
+        New-Item -ItemType Directory -Path $resources -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../crates/mewzich-desktop/assets/mewzich.icns') -Destination (Join-Path $resources 'mewzich.icns')
         & chmod +x (Join-Path $binaries 'mewzich') (Join-Path $binaries 'mewzich-codec-host')
         if ($LASTEXITCODE -ne 0) { throw 'chmod failed' }
     }

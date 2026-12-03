@@ -1,0 +1,73 @@
+[package]
+name = "gpui_media"
+version = "0.1.0"
+publish.workspace = true
+edition.workspace = true
+license = "MIT"
+authors = ["cradiy <cradiy.rs@gmail.com>"]
+
+[features]
+default = ["audio", "video"]
+audio = ["dep:base64", "dep:cpal", "dep:symphonia", "dep:ureq", "dep:gpui_util", "dep:jni", "dep:anyhow"]
+video = []
+
+[dependencies]
+async-channel.workspace = true
+gpui.workspace = true
+gpui_media_core.workspace = true
+log.workspace = true
+web-time.workspace = true
+url.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+base64 = { workspace = true, optional = true }
+cpal = { workspace = true, optional = true }
+symphonia = { version = "0.6.0", default-features = false, features = [
+  "all-codecs",
+  "all-meta",
+  "all-formats",
+], optional = true }
+ureq = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+anyhow = { workspace = true, optional = true }
+gpui_util = { workspace = true, optional = true }
+jni = { version = "0.21.1", optional = true }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen-futures = "0.4"
+wasm-bindgen.workspace = true
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["HtmlAudioElement", "HtmlMediaElement", "MediaError", "Event", "EventTarget", "TimeRanges"] }
+
+[dev-dependencies]
+gpui_media_backend.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["wayland", "font-kit"] }
+
+[[example]]
+name = "audio"
+required-features = ["audio"]
+
+[[example]]
+name = "play"
+required-features = ["video"]
+
+[[example]]
+name = "borderless"
+required-features = ["video"]
+
+[[example]]
+name = "overlay_controls"
+required-features = ["video"]
+
+[[example]]
+name = "tracks_and_subtitles"
+required-features = ["video"]
+
+[[example]]
+name = "webdav"
+required-features = ["video"]
+
+[lints]
+workspace = true

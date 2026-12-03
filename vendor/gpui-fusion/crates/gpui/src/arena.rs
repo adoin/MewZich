@@ -1,0 +1,381 @@
+use std::{
+    alloc::{self, handle_alloc_error},
+    cell::Cell,
+    num::NonZeroUsize,
+    ops::{Deref, DerefMut},
+    ptr::{self, NonNull},
+    rc::Rc,
+};
+
+struct ArenaElement {
+    value: *mut u8,
+    drop: unsafe fn(*mut u8),
+}
+
+impl Drop for ArenaElement {
+    #[inline(always)]
+    fn drop(&mut self) {
+        unsafe { (self.drop)(self.value) };
+    }
+}
+
+struct Chunk {
+    start: *mut u8,
+    end: *mut u8,
+    offset: *mut u8,
+}
+
+impl Drop for Chunk {
+    fn drop(&mut self) {
+        unsafe {
+            let chunk_size = self.end.offset_from_unsigned(self.start);
+            // SAFETY: This succeeded during allocation.
+            let layout = alloc::Layout::from_size_align_unchecked(chunk_size, 1);
+            alloc::dealloc(self.start, layout);
+        }
+    }
+}
+
+impl Chunk {
+    fn new(chunk_size: NonZeroUsize) -> Self {
+        // this only fails if chunk_size is unreasonably huge
+        let layout = alloc::Layout::from_size_align(chunk_size.get(), 1).unwrap();
+        let start = unsafe { alloc::alloc(layout) };
+        if start.is_null() {
+            handle_alloc_error(layout);
+        }
+        let end = unsafe { start.add(chunk_size.get()) };
+        Self {
+            start,
+            end,
+            offset: start,
+        }
+    }
+
+    fn allocate(&mut self, layout: alloc::Layout) -> Option<NonNull<u8>> {
+        let aligned = unsafe { self.offset.add(self.offset.align_offset(layout.align())) };
+        let next = unsafe { aligned.add(layout.size()) };
+
+        if next <= self.end {
+            self.offset = next;
+            NonNull::new(aligned)
+        } else {
+            None
+        }
+    }
+
+    fn reset(&mut self) {
+        self.offset = self.start;
+    }
+}
+
+pub struct Arena {
+    chunks: Vec<Chunk>,
+    elements: Vec<ArenaElement>,
+    valid: Rc<Cell<bool>>,
+    current_chunk_index: usize,
+    chunk_size: NonZeroUsize,
+    recent_peak_chunks: usize,
+    recent_peak_elements: usize,
+    clears_since_trim: u16,
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+impl Arena {
+    pub fn new(chunk_size: usize) -> Self {
+        let chunk_size = NonZeroUsize::try_from(chunk_size).unwrap();
+        Self {
+            chunks: vec![Chunk::new(chunk_size)],
+            elements: Vec::new(),
+            valid: Rc::new(Cell::new(true)),
+            current_chunk_index: 0,
+            chunk_size,
+            recent_peak_chunks: 1,
+            recent_peak_elements: 0,
+            clears_since_trim: 0,
+        }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.chunks.len() * self.chunk_size.get()
+    }
+
+    pub(crate) fn used_capacity(&self) -> usize {
+        (self.current_chunk_index + 1) * self.chunk_size.get()
+    }
+
+    pub(crate) fn needs_idle_reclaim(&self, retained: usize) -> bool {
+        self.capacity()
+            .saturating_sub(retained.max(self.chunk_size.get() * 2))
+            >= 4 * 1024 * 1024
+    }
+
+    pub(crate) fn reclaim_idle_memory(&mut self, retained: usize) -> bool {
+        if !self.elements.is_empty() || !self.needs_idle_reclaim(retained) {
+            return false;
+        }
+        let chunks = retained.div_ceil(self.chunk_size.get()).max(2);
+        self.chunks.truncate(chunks);
+        self.recent_peak_chunks = self.recent_peak_chunks.min(chunks);
+        true
+    }
+
+    pub fn clear(&mut self) {
+        self.recent_peak_chunks = self.recent_peak_chunks.max(self.current_chunk_index + 1);
+        self.recent_peak_elements = self.recent_peak_elements.max(self.elements.len());
+        self.valid.set(false);
+        self.valid = Rc::new(Cell::new(true));
+        self.elements.clear();
+        for chunk_index in 0..=self.current_chunk_index {
+            self.chunks[chunk_index].reset();
+        }
+        self.current_chunk_index = 0;
+        self.clears_since_trim += 1;
+        if self.clears_since_trim == 120 {
+            // Keep headroom for normal frame-to-frame variation. All values have
+            // been dropped before releasing chunks, including their destructors.
+            self.chunks
+                .truncate(self.recent_peak_chunks.saturating_mul(2));
+            let elements = self.recent_peak_elements.saturating_mul(2);
+            if self.elements.capacity() > elements.saturating_mul(2) {
+                self.elements.shrink_to(elements);
+            }
+            self.recent_peak_chunks = 1;
+            self.recent_peak_elements = 0;
+            self.clears_since_trim = 0;
+        }
+    }
+
+    #[inline(always)]
+    pub fn alloc<T>(&mut self, f: impl FnOnce() -> T) -> ArenaBox<T> {
+        #[inline(always)]
+        unsafe fn inner_writer<T, F>(ptr: *mut T, f: F)
+        where
+            F: FnOnce() -> T,
+        {
+            unsafe { ptr::write(ptr, f()) };
+        }
+
+        unsafe fn drop<T>(ptr: *mut u8) {
+            unsafe { std::ptr::drop_in_place(ptr.cast::<T>()) };
+        }
+
+        let layout = alloc::Layout::new::<T>();
+        let mut current_chunk = &mut self.chunks[self.current_chunk_index];
+        let ptr = if let Some(ptr) = current_chunk.allocate(layout) {
+            ptr.as_ptr()
+        } else {
+            self.current_chunk_index += 1;
+            if self.current_chunk_index >= self.chunks.len() {
+                self.chunks.push(Chunk::new(self.chunk_size));
+                assert_eq!(self.current_chunk_index, self.chunks.len() - 1);
+                log::trace!(
+                    "increased element arena capacity to {}kb",
+                    self.capacity() / 1024,
+                );
+            }
+            current_chunk = &mut self.chunks[self.current_chunk_index];
+            if let Some(ptr) = current_chunk.allocate(layout) {
+                ptr.as_ptr()
+            } else {
+                panic!(
+                    "Arena chunk_size of {} is too small to allocate {} bytes",
+                    self.chunk_size,
+                    layout.size()
+                );
+            }
+        };
+
+        unsafe { inner_writer(ptr.cast(), f) };
+        self.elements.push(ArenaElement {
+            value: ptr,
+            drop: drop::<T>,
+        });
+
+        ArenaBox {
+            ptr: ptr.cast(),
+            valid: self.valid.clone(),
+        }
+    }
+}
+
+pub struct ArenaBox<T: ?Sized> {
+    ptr: *mut T,
+    valid: Rc<Cell<bool>>,
+}
+
+impl<T: ?Sized> ArenaBox<T> {
+    #[inline(always)]
+    pub fn map<U: ?Sized>(mut self, f: impl FnOnce(&mut T) -> &mut U) -> ArenaBox<U> {
+        ArenaBox {
+            ptr: f(&mut self),
+            valid: self.valid,
+        }
+    }
+
+    #[track_caller]
+    fn validate(&self) {
+        assert!(
+            self.valid.get(),
+            "attempted to dereference an ArenaRef after its Arena was cleared"
+        );
+    }
+}
+
+impl<T: ?Sized> Deref for ArenaBox<T> {
+    type Target = T;
+
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        self.validate();
+        unsafe { &*self.ptr }
+    }
+}
+
+impl<T: ?Sized> DerefMut for ArenaBox<T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.validate();
+        unsafe { &mut *self.ptr }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use super::*;
+
+    #[test]
+    fn arena_releases_past_peak_after_sustained_small_frames() {
+        let mut arena = Arena::new(64);
+        let dropped = Rc::new(Cell::new(0));
+        struct Item(Rc<Cell<usize>>, [u8; 48]);
+        impl Drop for Item {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        for _ in 0..32 {
+            let item = arena.alloc(|| Item(dropped.clone(), [7; 48]));
+            assert_eq!(item.1[0], 7);
+        }
+        let peak = arena.capacity();
+        arena.clear();
+        assert_eq!(dropped.get(), 32);
+        assert_eq!(arena.capacity(), peak, "retain a recent burst for reuse");
+        for _ in 0..240 {
+            assert_eq!(*arena.alloc(|| 42u64), 42);
+            arena.clear();
+        }
+        assert!(arena.capacity() < peak);
+        assert!(arena.capacity() >= 64);
+        for index in 0..32u8 {
+            assert_eq!(arena.alloc(|| [index; 64])[0], index);
+        }
+        assert!(
+            arena.capacity() >= peak,
+            "the arena can grow again after trimming"
+        );
+    }
+
+    #[test]
+    fn idle_reclaim_preserves_live_allocations() {
+        let mut arena = Arena::new(1024 * 1024);
+        let first = arena.alloc(|| [0x51u8; 1024]);
+        for _ in 0..8192 {
+            arena.alloc(|| [0u8; 1024]);
+        }
+        let peak = arena.capacity();
+        assert!(!arena.reclaim_idle_memory(0));
+        assert_eq!(first[1023], 0x51);
+        assert_eq!(arena.capacity(), peak);
+        arena.clear();
+        assert!(arena.reclaim_idle_memory(0));
+        assert!(arena.capacity() < peak / 2);
+        assert_eq!(*arena.alloc(|| 0x8734u32), 0x8734);
+    }
+
+    #[test]
+    fn test_arena() {
+        let mut arena = Arena::new(1024);
+        let a = arena.alloc(|| 1u64);
+        let b = arena.alloc(|| 2u32);
+        let c = arena.alloc(|| 3u16);
+        let d = arena.alloc(|| 4u8);
+        assert_eq!(*a, 1);
+        assert_eq!(*b, 2);
+        assert_eq!(*c, 3);
+        assert_eq!(*d, 4);
+
+        arena.clear();
+        let a = arena.alloc(|| 5u64);
+        let b = arena.alloc(|| 6u32);
+        let c = arena.alloc(|| 7u16);
+        let d = arena.alloc(|| 8u8);
+        assert_eq!(*a, 5);
+        assert_eq!(*b, 6);
+        assert_eq!(*c, 7);
+        assert_eq!(*d, 8);
+
+        // Ensure drop gets called.
+        let dropped = Rc::new(Cell::new(false));
+        struct DropGuard(Rc<Cell<bool>>);
+        impl Drop for DropGuard {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+        arena.alloc(|| DropGuard(dropped.clone()));
+        arena.clear();
+        assert!(dropped.get());
+    }
+
+    #[test]
+    fn test_arena_grow() {
+        let mut arena = Arena::new(8);
+        arena.alloc(|| 1u64);
+        arena.alloc(|| 2u64);
+
+        assert_eq!(arena.capacity(), 16);
+
+        arena.alloc(|| 3u32);
+        arena.alloc(|| 4u32);
+
+        assert_eq!(arena.capacity(), 24);
+    }
+
+    #[test]
+    fn test_arena_alignment() {
+        let mut arena = Arena::new(256);
+        let x1 = arena.alloc(|| 1u8);
+        let x2 = arena.alloc(|| 2u16);
+        let x3 = arena.alloc(|| 3u32);
+        let x4 = arena.alloc(|| 4u64);
+        let x5 = arena.alloc(|| 5u64);
+
+        assert_eq!(*x1, 1);
+        assert_eq!(*x2, 2);
+        assert_eq!(*x3, 3);
+        assert_eq!(*x4, 4);
+        assert_eq!(*x5, 5);
+
+        assert_eq!(x1.ptr.align_offset(std::mem::align_of_val(&*x1)), 0);
+        assert_eq!(x2.ptr.align_offset(std::mem::align_of_val(&*x2)), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "attempted to dereference an ArenaRef after its Arena was cleared")]
+    fn test_arena_use_after_clear() {
+        let mut arena = Arena::new(16);
+        let value = arena.alloc(|| 1u64);
+
+        arena.clear();
+        let _read_value = *value;
+    }
+}

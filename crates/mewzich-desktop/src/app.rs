@@ -54,6 +54,11 @@ pub struct MusicApp {
     pub settings_started: Instant,
     pub query: Entity<TextInput>,
     pub playlist_input: Entity<TextInput>,
+    pub accent_input: Entity<TextInput>,
+    /// Latest backdrop verdict, used while `Theme::follow_backdrop` is on.
+    pub backdrop_dark: bool,
+    #[cfg(target_os = "windows")]
+    backdrop_sampler: crate::window_chrome::BackdropSampler,
     pub platform: Platform,
     pub results: Vec<Track>,
     pub results_title: String,
@@ -93,12 +98,17 @@ impl MusicApp {
         let p = theme.blend(theme, 1.);
         let query = cx.new(|cx| TextInput::new("搜索歌曲、歌手、专辑…", p, cx));
         let playlist_input = cx.new(|cx| TextInput::new("网易云歌单数字 ID", p, cx));
+        let accent_input = cx.new(|cx| TextInput::new("#RRGGBB", p, cx));
         let search_subscription = cx.subscribe(&query, |this: &mut Self, _, _: &Submitted, cx| {
             this.search(cx)
         });
         let playlist_subscription = cx
             .subscribe(&playlist_input, |this: &mut Self, _, _: &Submitted, cx| {
                 this.load_playlist(cx)
+            });
+        let accent_subscription = cx
+            .subscribe(&accent_input, |this: &mut Self, _, _: &Submitted, cx| {
+                this.apply_accent_input(cx)
             });
         let (sender, events) = mpsc::channel();
         let worker = Worker::start(sender);
@@ -112,7 +122,7 @@ impl MusicApp {
         cx.spawn(async move |this, cx| {
             loop {
                 let Ok(delay) = this.update(cx, |this, cx| {
-                    let mut changed = false;
+                    let mut changed = this.poll_backdrop();
                     let events: Vec<_> = this.events.try_iter().take(64).collect();
                     let audio: Vec<_> = this.audio_events.try_iter().take(64).collect();
                     let tray_events: Vec<_> = this
@@ -198,9 +208,13 @@ impl MusicApp {
             settings_started: Instant::now(),
             query,
             playlist_input,
+            accent_input,
+            backdrop_dark: false,
+            #[cfg(target_os = "windows")]
+            backdrop_sampler: crate::window_chrome::BackdropSampler::new(),
             platform: Platform::Netease,
             results: Vec::new(),
-            results_title: "从一首喜欢的歌开始".into(),
+            results_title: "搜索结果".into(),
             queue: Vec::new(),
             current: None,
             lyrics: Lyrics::default(),
@@ -229,7 +243,11 @@ impl MusicApp {
             search_id: 0,
             events,
             audio_events,
-            _subscriptions: vec![search_subscription, playlist_subscription],
+            _subscriptions: vec![
+                search_subscription,
+                playlist_subscription,
+                accent_subscription,
+            ],
             tray,
             close_prompt: false,
             close_remember: false,
@@ -302,9 +320,52 @@ impl MusicApp {
             cx.quit();
         }
     }
+    /// Theme after resolving `follow_backdrop` against the sampled desktop.
+    pub fn effective_theme(&self) -> Theme {
+        let theme = self.prefs.theme;
+        if theme.follow_backdrop && cfg!(target_os = "windows") {
+            Theme {
+                dark: self.backdrop_dark,
+                ..theme
+            }
+        } else {
+            theme
+        }
+    }
     pub fn palette(&self) -> Palette {
         self.previous_theme
-            .blend(self.prefs.theme, self.transition(self.theme_started))
+            .blend(self.effective_theme(), self.transition(self.theme_started))
+    }
+    /// Samples the desktop behind the window when due; true if brightness flipped.
+    fn poll_backdrop(&mut self) -> bool {
+        #[cfg(target_os = "windows")]
+        if self.prefs.theme.follow_backdrop
+            && let Some(luminance) = self.backdrop_sampler.poll()
+        {
+            // Hysteresis keeps a mid-grey desktop from flickering the theme.
+            let dark = if self.backdrop_dark {
+                luminance <= 0.58
+            } else {
+                luminance < 0.42
+            };
+            if dark != self.backdrop_dark {
+                self.previous_theme = self.effective_theme();
+                self.backdrop_dark = dark;
+                self.theme_started = Instant::now();
+                return true;
+            }
+        }
+        false
+    }
+    pub fn apply_accent_input(&mut self, cx: &mut Context<Self>) {
+        let text = self.accent_input.read(cx).value().to_owned();
+        match theme::parse_hex(&text) {
+            Some(color) => {
+                let next = self.prefs.theme.with_accent(color);
+                self.change_theme(next, cx);
+            }
+            None => self.notify("颜色格式应为 #RRGGBB", true, cx),
+        }
     }
     pub fn transition(&self, start: Instant) -> f32 {
         if self.prefs.reduce_motion {
@@ -413,7 +474,7 @@ impl MusicApp {
         cx.notify();
     }
     pub fn change_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
-        self.previous_theme = self.prefs.theme;
+        self.previous_theme = self.effective_theme();
         self.prefs.theme = theme;
         self.theme_started = Instant::now();
         self.save(cx);

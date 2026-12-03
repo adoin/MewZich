@@ -1,0 +1,448 @@
+use crate::{
+    App, Bounds, Context, Entity, InputHandler, Pixels, PreeditSelection, UTF16Selection, Window,
+};
+use std::ops::Range;
+
+mod surrounding;
+pub use surrounding::SurroundingText;
+
+/// Text entry semantics exposed to platform input methods.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TextInputMode {
+    /// A single line, with a completion action instead of a newline key.
+    SingleLine,
+    /// Multiple lines, with a newline key. This is the default for editors.
+    #[default]
+    Multiline,
+    /// A single secret value, requesting password entry without surrounding context.
+    Password,
+}
+
+/// A keyboard layout hint for text entry, without restricting inserted or pasted text.
+/// Backends may ignore hints unsupported by the editor's mode or the system keyboard.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TextInputPurpose {
+    /// General text entry.
+    #[default]
+    Text,
+    /// An email address.
+    Email,
+    /// A web address.
+    Url,
+    /// A telephone number.
+    Phone,
+    /// Numeric entry with optional decimal and sign keys.
+    Number {
+        /// Requests a decimal separator.
+        decimal: bool,
+        /// Requests a positive or negative sign.
+        signed: bool,
+    },
+}
+
+/// An action requested by a software keyboard, independent of physical Enter keys.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextInputAction {
+    /// Completes editing the current field.
+    Done,
+    /// Opens the destination described by the input.
+    Go,
+    /// Searches for the entered text.
+    Search,
+    /// Sends the entered content.
+    Send,
+    /// Moves to the next field as determined by the application.
+    Next,
+    /// Moves to the previous field as determined by the application.
+    Previous,
+}
+
+/// Implement this trait to allow views to handle textual input when implementing an editor, field, etc.
+///
+/// Once your view implements this trait, you can use it to construct an [`ElementInputHandler<V>`].
+/// This input handler can then be assigned during paint by calling [`Window::handle_input`].
+///
+/// See [`InputHandler`] for details on how to implement each method.
+pub trait EntityInputHandler: 'static + Sized {
+    /// See [`InputHandler::text_input_action`].
+    fn text_input_action(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<TextInputAction> {
+        None
+    }
+
+    /// See [`InputHandler::perform_text_input_action`].
+    fn perform_text_input_action(
+        &mut self,
+        _action: TextInputAction,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> bool {
+        false
+    }
+
+    /// See [`InputHandler::text_input_mode`].
+    fn text_input_mode(&self, _window: &mut Window, _cx: &mut Context<Self>) -> TextInputMode {
+        TextInputMode::default()
+    }
+
+    /// See [`InputHandler::text_input_purpose`].
+    fn text_input_purpose(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> TextInputPurpose {
+        TextInputPurpose::default()
+    }
+
+    /// See [`InputHandler::text_for_range`] for details
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String>;
+
+    /// See [`InputHandler::selected_text_range`] for details
+    fn selected_text_range(
+        &mut self,
+        ignore_disabled_input: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection>;
+
+    /// See [`InputHandler::marked_text_range`] for details
+    fn marked_text_range(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Range<usize>>;
+
+    /// See [`InputHandler::unmark_text`] for details
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>);
+
+    /// See [`InputHandler::replace_text_in_range`] for details
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    );
+
+    /// See [`InputHandler::replace_and_mark_text_in_range`] for details
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    );
+
+    /// See [`InputHandler::replace_and_mark_text_with_selection`] for details.
+    fn replace_and_mark_text_with_selection(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        selection: PreeditSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_and_mark_text_in_range(range, new_text, selection.range(), window, cx);
+    }
+
+    /// See [`InputHandler::surrounding_text`] for details.
+    fn surrounding_text(
+        &mut self,
+        _max_bytes: usize,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<SurroundingText> {
+        None
+    }
+
+    /// See [`InputHandler::delete_surrounding_text`] for details.
+    fn delete_surrounding_text(
+        &mut self,
+        _before_utf16: usize,
+        _after_utf16: usize,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> bool {
+        false
+    }
+
+    /// See [`InputHandler::bounds_for_range`] for details
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>>;
+
+    /// See [`InputHandler::character_index_for_point`] for details
+    fn character_index_for_point(
+        &mut self,
+        point: crate::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize>;
+
+    /// See [`InputHandler::set_selected_text_range`] for details
+    fn set_selected_text_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+
+    /// Returns the visible editor viewport in window-relative source coordinates.
+    fn element_bounds(
+        &mut self,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(element_bounds)
+    }
+
+    /// See [`InputHandler::scroll_text_input`] for details.
+    fn scroll_text_input(
+        &mut self,
+        _delta: crate::Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> bool {
+        false
+    }
+
+    /// See [`InputHandler::text_length_utf16`] for details
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    /// See [`InputHandler::accepts_text_input`] for details
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        true
+    }
+}
+
+/// The canonical implementation of [`crate::PlatformInputHandler`]. Call [`Window::handle_input`]
+/// with an instance during your element's paint.
+pub struct ElementInputHandler<V> {
+    view: Entity<V>,
+    element_bounds: Bounds<Pixels>,
+}
+
+impl<V: 'static> ElementInputHandler<V> {
+    /// Used in [`Element::paint`][element_paint] with the element's bounds, a `Window`, and a `App` context.
+    ///
+    /// [element_paint]: crate::Element::paint
+    pub fn new(element_bounds: Bounds<Pixels>, view: Entity<V>) -> Self {
+        ElementInputHandler {
+            view,
+            element_bounds,
+        }
+    }
+}
+
+impl<V: EntityInputHandler> InputHandler for ElementInputHandler<V> {
+    fn text_input_action(&mut self, window: &mut Window, cx: &mut App) -> Option<TextInputAction> {
+        self.view
+            .update(cx, |view, cx| view.text_input_action(window, cx))
+    }
+
+    fn perform_text_input_action(
+        &mut self,
+        action: TextInputAction,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.view.update(cx, |view, cx| {
+            view.perform_text_input_action(action, window, cx)
+        })
+    }
+
+    fn text_input_mode(&mut self, window: &mut Window, cx: &mut App) -> TextInputMode {
+        self.view
+            .update(cx, |view, cx| view.text_input_mode(window, cx))
+    }
+
+    fn text_input_purpose(&mut self, window: &mut Window, cx: &mut App) -> TextInputPurpose {
+        self.view
+            .update(cx, |view, cx| view.text_input_purpose(window, cx))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        ignore_disabled_input: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<UTF16Selection> {
+        self.view.update(cx, |view, cx| {
+            view.selected_text_range(ignore_disabled_input, window, cx)
+        })
+    }
+
+    fn marked_text_range(&mut self, window: &mut Window, cx: &mut App) -> Option<Range<usize>> {
+        self.view
+            .update(cx, |view, cx| view.marked_text_range(window, cx))
+    }
+
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<String> {
+        self.view.update(cx, |view, cx| {
+            view.text_for_range(range_utf16, adjusted_range, window, cx)
+        })
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        replacement_range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.view.update(cx, |view, cx| {
+            view.replace_text_in_range(replacement_range, text, window, cx)
+        });
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.view.update(cx, |view, cx| {
+            view.replace_and_mark_text_in_range(
+                range_utf16,
+                new_text,
+                new_selected_range,
+                window,
+                cx,
+            )
+        });
+    }
+
+    fn replace_and_mark_text_with_selection(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        selection: PreeditSelection,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.view.update(cx, |view, cx| {
+            view.replace_and_mark_text_with_selection(range_utf16, new_text, selection, window, cx)
+        });
+    }
+
+    fn surrounding_text(
+        &mut self,
+        max_bytes: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<SurroundingText> {
+        self.view
+            .update(cx, |view, cx| view.surrounding_text(max_bytes, window, cx))
+    }
+
+    fn delete_surrounding_text(
+        &mut self,
+        before_utf16: usize,
+        after_utf16: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.view.update(cx, |view, cx| {
+            view.delete_surrounding_text(before_utf16, after_utf16, window, cx)
+        })
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut App) {
+        self.view
+            .update(cx, |view, cx| view.unmark_text(window, cx));
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Bounds<Pixels>> {
+        self.view.update(cx, |view, cx| {
+            view.bounds_for_range(range_utf16, self.element_bounds, window, cx)
+        })
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: crate::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<usize> {
+        self.view.update(cx, |view, cx| {
+            view.character_index_for_point(point, window, cx)
+        })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.view.update(cx, |view, cx| {
+            view.set_selected_text_range(range_utf16, window, cx)
+        })
+    }
+
+    fn element_bounds(&mut self, window: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
+        self.view.update(cx, |view, cx| {
+            view.element_bounds(self.element_bounds, window, cx)
+        })
+    }
+
+    fn scroll_text_input(
+        &mut self,
+        delta: crate::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.view
+            .update(cx, |view, cx| view.scroll_text_input(delta, window, cx))
+    }
+
+    fn text_length_utf16(&mut self, window: &mut Window, cx: &mut App) -> Option<usize> {
+        self.view
+            .update(cx, |view, cx| view.text_length_utf16(window, cx))
+    }
+
+    fn accepts_text_input(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        self.view
+            .update(cx, |view, cx| view.accepts_text_input(window, cx))
+    }
+
+    fn prefers_ime_for_printable_keys(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        self.view
+            .update(cx, |view, cx| view.accepts_text_input(window, cx))
+    }
+}

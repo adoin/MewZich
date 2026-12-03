@@ -4,7 +4,11 @@ This is a focused attribution inventory, not a complete dependency or license au
 
 ## GPUI / native input example
 
-The desktop manifest uses `gpui = 0.2.2`; the native text-input / IME approach in `crates/mewzich-desktop/src/input.rs` is adapted from the official GPUI `examples/input.rs`, as its source header records. Attribution: Zed Industries and the relevant GPUI contributors. The workspace patches that package to GPUI Fusion revision `343388927459765a6b91b33f4e01b792150aaf18` (`https://github.com/cradiy/gpui-fusion`). This fork retains the GPUI Apache-2.0 license and provides same-window backdrop capture/effect APIs used by the liquid-glass surface. The project's `liquid_glass.wgsl` material is newly authored and does not copy the fork's `gpui_effects` shader sources. Preserve upstream Apache-2.0 notices and license text when redistributing covered material. Local styling and application integration are maintained here.
+The desktop manifest uses `gpui = 0.2.2`; the native text-input / IME approach in `crates/mewzich-desktop/src/input.rs` is adapted from the official GPUI `examples/input.rs`, as its source header records. Attribution: Zed Industries and the relevant GPUI contributors. GPUI Fusion revision `343388927459765a6b91b33f4e01b792150aaf18` (`https://github.com/cradiy/gpui-fusion`) is vendored at `vendor/gpui-fusion` under its Apache-2.0 license, with upstream license notices retained. On Windows MewZich selects the fork's existing D3D11 DirectComposition renderer (via `GPUI_FORCE_DIRECTX_RENDERER`), because WGPU's HWND surface advertises opaque-only alpha, and applies DWM blur-behind, a rounded window region and resize hit-testing in the project-authored `window_chrome.rs`. The older project-authored `liquid_glass.wgsl` is no longer referenced. Local patches to the vendored `gpui_windows` D3D11 renderer (`directx_renderer.rs`, marked in comments): raw instance views are re-uploaded at offset zero because D3D11 raw views require 16-byte aligned offsets, and the main/path-sprite blend states use "over" alpha (`INV_SRC_ALPHA`) so translucent fills are not darkened on the transparent DirectComposition target.
+
+## Icons
+
+UI icons come from the fork's `gpui_icons` crate (MIT, cradiy), which embeds Lucide SVGs under the ISC license; see `vendor/gpui-fusion/crates/gpui_icons/assets/lucide/LICENSE`. The MewZich cat logo in `crates/mewzich-desktop/assets/` is the project's own artwork. Preserve upstream Apache-2.0 notices and license text when redistributing covered material.
 
 ## Glass-effect design reference
 

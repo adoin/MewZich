@@ -1,0 +1,3621 @@
+mod app_menu;
+mod atlas_memory;
+#[doc(hidden)]
+pub use atlas_memory::AtlasImageLifetimes;
+mod keyboard;
+mod keystroke;
+mod share;
+mod system_services;
+mod tray;
+pub use system_services::{
+    AppSettings, AudioOutputDevice, AudioOutputKind, AudioOutputState, MemoryTrimLevel,
+    NetworkStatus,
+};
+
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+#[expect(missing_docs)]
+pub mod layer_shell;
+
+/// Types for configuring parent-anchored popup windows such as menus, dropdowns and tooltips.
+pub mod popup;
+
+#[cfg(any(test, feature = "bench"))]
+mod bench_dispatcher;
+
+#[cfg(any(test, feature = "test-support"))]
+mod test;
+
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+mod visual_test;
+
+#[cfg(all(
+    feature = "screen-capture",
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "macos"
+    )
+))]
+pub mod scap_screen_capture;
+
+#[cfg(all(
+    any(target_os = "windows", target_os = "linux"),
+    feature = "screen-capture"
+))]
+pub(crate) type PlatformScreenCaptureFrame = scap::frame::Frame;
+#[cfg(not(feature = "screen-capture"))]
+pub(crate) type PlatformScreenCaptureFrame = ();
+#[cfg(all(target_os = "macos", feature = "screen-capture"))]
+pub(crate) type PlatformScreenCaptureFrame =
+    objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>;
+
+use crate::{
+    Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds,
+    DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult, DragSessionId, Edges, Font, FontId,
+    FontMetrics, FontRun, ForegroundExecutor, GlyphId, GpuSpecs, Hsla, ImageSource, Keymap,
+    LineLayout, Pixels, PlatformGestures, PlatformInput, Point, PointerMapping, Priority,
+    RenderColorSvgParams, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams,
+    Scene, ShapedGlyph, ShapedRun, SharedString, Size, SvgRenderer, SystemWindowTab, Task, Window,
+    WindowControlArea, hash, point, px, size,
+};
+use anyhow::Result;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use anyhow::bail;
+use async_task::Runnable;
+use futures::channel::oneshot;
+#[cfg(any(test, feature = "test-support"))]
+use image::RgbaImage;
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use scheduler::Instant;
+pub use scheduler::RunnableMeta;
+use schemars::JsonSchema;
+use seahash::SeaHasher;
+use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
+use std::borrow::Cow;
+use std::hash::{Hash, Hasher};
+use std::ops;
+use std::time::Duration;
+use std::{
+    fmt::{self, Debug},
+    ops::Range,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
+use strum::EnumIter;
+use uuid::Uuid;
+
+pub use app_menu::*;
+pub use keyboard::*;
+pub use keystroke::*;
+pub use share::*;
+pub use tray::*;
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use test::*;
+
+#[cfg(any(test, feature = "test-support"))]
+pub use test::{TestDispatcher, TestScreenCaptureSource, TestScreenCaptureStream};
+
+#[cfg(any(test, feature = "bench"))]
+pub use bench_dispatcher::BenchDispatcher;
+
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+pub use visual_test::VisualTestPlatform;
+
+// TODO(jk): return an enum instead of a string
+/// Return which compositor we're guessing we'll use.
+/// Does not attempt to connect to the given compositor.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[inline]
+pub fn guess_compositor() -> &'static str {
+    if std::env::var_os("ZED_HEADLESS").is_some() {
+        return "Headless";
+    }
+
+    #[cfg(feature = "wayland")]
+    let use_wayland = ["WAYLAND_SOCKET", "WAYLAND_DISPLAY"]
+        .into_iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+    #[cfg(not(feature = "wayland"))]
+    let use_wayland = false;
+
+    if use_wayland { "Wayland" } else { "Headless" }
+}
+
+#[expect(missing_docs)]
+pub trait Platform: 'static {
+    /// Requests a standard Wayland session lock. Events run on the app thread.
+    /// Dropping the handle never unlocks the session.
+    fn request_session_lock(
+        &self,
+        _callback: Box<dyn FnMut(SessionLockEvent)>,
+    ) -> Result<Rc<dyn SessionLock>> {
+        anyhow::bail!("session locking is not supported by this platform")
+    }
+
+    /// Observes initial media outputs and route changes on the app thread, never inline.
+    /// Dropping the subscription unregisters native callbacks. Errors do not imply
+    /// that the last successful snapshot has changed. Unsupported platforms return an error.
+    fn observe_audio_outputs(
+        &self,
+        _callback: Box<dyn FnMut(Result<AudioOutputState>)>,
+    ) -> Result<crate::Subscription> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+    /// Requests a transfer to an available media route. Completion is reported by
+    /// the output observer; returning Ok only means the request was accepted.
+    fn select_audio_output(&self, _id: &str) -> Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+    /// Requests routing authorization following an explicit user action.
+    /// Returns false if access was declined. Does not pair Bluetooth devices.
+    fn authorize_audio_outputs(&self) -> futures::future::LocalBoxFuture<'static, Result<bool>> {
+        Box::pin(async { Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into()) })
+    }
+    /// Opens the system's output switcher or device settings. Success reports launch only.
+    fn open_audio_output_settings(&self) -> Task<Result<()>> {
+        Task::ready(Err(
+            std::io::Error::from(std::io::ErrorKind::Unsupported).into()
+        ))
+    }
+
+    /// Queries the app's default network. Unsupported platforms return an error.
+    fn network_status(&self) -> Result<NetworkStatus> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+    /// Delivers an initial snapshot and changes on the foreground thread, never inline.
+    /// Dropping the subscription stops delivery and releases its platform observer.
+    fn observe_network(
+        &self,
+        _callback: Box<dyn FnMut(NetworkStatus)>,
+    ) -> Result<crate::Subscription> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+    }
+    /// Opens system settings. Success means the page was launched, not that a
+    /// permission or preference changed. Unsupported platforms return an error.
+    fn open_app_settings(&self, _page: AppSettings) -> Task<Result<()>> {
+        Task::ready(Err(
+            std::io::Error::from(std::io::ErrorKind::Unsupported).into()
+        ))
+    }
+    fn system_media_session(
+        &self,
+        options: gpui_notifications::MediaSessionOptions,
+    ) -> futures::future::LocalBoxFuture<'static, Result<gpui_notifications::SystemMediaSession>>
+    {
+        Box::pin(gpui_notifications::SystemMediaSession::new(options))
+    }
+    fn notifications(
+        &self,
+        options: gpui_notifications::NotificationOptions,
+    ) -> futures::future::LocalBoxFuture<'static, Result<gpui_notifications::NotificationCenter>>
+    {
+        Box::pin(gpui_notifications::NotificationCenter::new(options))
+    }
+    fn background_executor(&self) -> BackgroundExecutor;
+
+    /// Returns a function that releases unused allocator pages to the OS.
+    /// It must be safe to invoke from a background thread, including while other
+    /// threads allocate. Unsupported platforms return None.
+    fn memory_reclaimer(&self) -> Option<fn()> {
+        None
+    }
+
+    /// Configures GPU resource retention after the last window is destroyed.
+    /// Returns false when the platform does not support this policy.
+    fn set_gpu_idle_timeout(&self, _timeout: Option<std::time::Duration>) -> bool {
+        false
+    }
+    /// Platform file I/O and location discovery, independently of file dialogs.
+    fn file_system(&self, app_id: &str) -> Result<gpui_io::FileSystem> {
+        gpui_io::FileSystem::desktop(app_id, self.background_executor())
+    }
+    fn foreground_executor(&self) -> ForegroundExecutor;
+    fn text_system(&self) -> Arc<dyn PlatformTextSystem>;
+
+    fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>);
+    /// Starts an application and keeps its state alive for the platform run loop.
+    /// Hosts with an external event loop retain the handle until their session closes.
+    fn run_app(
+        &self,
+        application: crate::ApplicationHandle,
+        on_finish_launching: Box<dyn 'static + FnOnce()>,
+    ) {
+        self.run(on_finish_launching);
+        drop(application);
+    }
+    fn quit(&self);
+    fn restart(&self, binary_path: Option<PathBuf>);
+    fn activate(&self, ignoring_other_apps: bool);
+    fn hide(&self);
+    fn hide_other_apps(&self);
+    fn unhide_other_apps(&self);
+
+    fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>>;
+    fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>>;
+    fn active_window(&self) -> Option<AnyWindowHandle>;
+    fn window_stack(&self) -> Option<Vec<AnyWindowHandle>> {
+        None
+    }
+
+    fn is_screen_capture_supported(&self) -> bool {
+        false
+    }
+
+    /// Opens the platform screen-color sampler. `None` means the user cancelled.
+    /// Successful samples are opaque sRGB colors. Unsupported platforms return an error.
+    fn pick_screen_color(&self) -> oneshot::Receiver<Result<Option<crate::Rgba>>> {
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(Err(anyhow::anyhow!(
+            "System screen color picking is not supported on this platform"
+        )));
+        rx
+    }
+
+    fn screen_capture_sources(
+        &self,
+    ) -> oneshot::Receiver<anyhow::Result<Vec<Rc<dyn ScreenCaptureSource>>>> {
+        let (sources_tx, sources_rx) = oneshot::channel();
+        sources_tx
+            .send(Err(anyhow::anyhow!(
+                "gpui was compiled without the screen-capture feature"
+            )))
+            .ok();
+        sources_rx
+    }
+
+    fn open_window(
+        &self,
+        handle: AnyWindowHandle,
+        options: WindowParams,
+    ) -> anyhow::Result<Box<dyn PlatformWindow>>;
+
+    /// Returns the appearance of the application's windows.
+    fn window_appearance(&self) -> WindowAppearance;
+
+    /// Returns the window button layout configuration when supported.
+    fn button_layout(&self) -> Option<WindowButtonLayout> {
+        None
+    }
+
+    fn open_url(&self, url: &str);
+    fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>);
+
+    fn on_receive_share(&self, _callback: Box<dyn FnMut(Result<ReceivedShare>)>) {}
+    fn register_url_scheme(&self, url: &str) -> Task<Result<()>>;
+
+    fn prompt_for_paths(
+        &self,
+        options: PathPromptOptions,
+    ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>>;
+    /// Choose a directory for file creation. Cancellation returns `None`.
+    fn prompt_for_directory(&self) -> oneshot::Receiver<Result<Option<gpui_io::LocationHandle>>> {
+        let paths = self.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: None,
+        });
+        let executor = self.background_executor();
+        let (tx, rx) = oneshot::channel();
+        self.foreground_executor()
+            .spawn(async move {
+                let result = async {
+                    let Some(mut paths) = paths.await?? else {
+                        return Ok(None);
+                    };
+                    anyhow::ensure!(
+                        paths.len() == 1,
+                        "directory picker must return one directory"
+                    );
+                    Ok(paths
+                        .pop()
+                        .map(|path| gpui_io::LocationHandle::from_path(path, executor)))
+                }
+                .await;
+                let _ = tx.send(result);
+            })
+            .detach();
+        rx
+    }
+    /// Select files with readable handles and optional write access.
+    fn prompt_for_files(
+        &self,
+        options: crate::FilePromptOptions,
+    ) -> oneshot::Receiver<Result<Option<Vec<crate::SelectedFile>>>> {
+        let mime_types = match options.normalized_mime_types() {
+            Ok(types) => types,
+            Err(error) => {
+                let (tx, rx) = oneshot::channel();
+                let _ = tx.send(Err(error));
+                return rx;
+            }
+        };
+        let paths = self.prompt_for_paths_with_mime_types(
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: options.multiple,
+                prompt: None,
+            },
+            mime_types,
+        );
+        let executor = self.background_executor();
+        let (tx, rx) = oneshot::channel();
+        self.foreground_executor()
+            .spawn(async move {
+                let result = async {
+                    Ok(paths.await??.map(|paths| {
+                        paths
+                            .into_iter()
+                            .map(|path| {
+                                crate::SelectedFile::from_path(
+                                    path,
+                                    executor.clone(),
+                                    options.writable,
+                                )
+                            })
+                            .collect()
+                    }))
+                }
+                .await;
+                let _ = tx.send(result);
+            })
+            .detach();
+        rx
+    }
+    /// Selects paths using normalized MIME filters. An empty list allows all types.
+    fn prompt_for_paths_with_mime_types(
+        &self,
+        options: PathPromptOptions,
+        mime_types: Vec<String>,
+    ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
+        if mime_types.is_empty() {
+            return self.prompt_for_paths(options);
+        }
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(Err(anyhow::anyhow!(
+            "file type filtering is not supported by this platform"
+        )));
+        rx
+    }
+    /// Choose a writable destination. Cancellation returns `None`.
+    fn prompt_for_file_save(
+        &self,
+        options: crate::FileSaveOptions,
+    ) -> oneshot::Receiver<Result<Option<crate::SelectedFile>>> {
+        let (tx, rx) = oneshot::channel();
+        let directory = match options
+            .directory
+            .map(Ok)
+            .unwrap_or_else(std::env::current_dir)
+        {
+            Ok(directory) => directory,
+            Err(error) => {
+                let _ = tx.send(Err(error.into()));
+                return rx;
+            }
+        };
+        let path = self.prompt_for_new_path(&directory, Some(&options.suggested_name));
+        let executor = self.background_executor();
+        self.foreground_executor()
+            .spawn(async move {
+                let result = async {
+                    Ok(path
+                        .await??
+                        .map(|path| crate::SelectedFile::from_path(path, executor, true)))
+                }
+                .await;
+                let _ = tx.send(result);
+            })
+            .detach();
+        rx
+    }
+    fn prompt_for_new_path(
+        &self,
+        directory: &Path,
+        suggested_name: Option<&str>,
+    ) -> oneshot::Receiver<Result<Option<PathBuf>>>;
+    fn can_select_mixed_files_and_dirs(&self) -> bool;
+    fn reveal_path(&self, path: &Path);
+    fn open_with_system(&self, path: &Path);
+    fn share(&self, _options: ShareOptions) -> Task<Result<()>> {
+        Task::ready(Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "system sharing is unavailable on this platform",
+        )
+        .into()))
+    }
+    fn open_file_with_system(&self, file: &crate::SelectedFile) -> Task<Result<()>> {
+        if let Some(path) = file.path() {
+            self.open_with_system(path);
+            Task::ready(Ok(()))
+        } else {
+            Task::ready(Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "file provider cannot be opened by the system",
+            )
+            .into()))
+        }
+    }
+
+    fn on_quit(&self, callback: Box<dyn FnMut()>);
+    fn on_reopen(&self, callback: Box<dyn FnMut()>);
+    fn on_system_wake(&self, callback: Box<dyn FnMut()>);
+
+    // Mobile platform methods. On mobile the OS owns the application
+    // lifecycle: apps are backgrounded, foregrounded, and killed at the
+    // system's discretion, and must react rather than decide.
+
+    /// Registers a callback invoked whenever the application's lifecycle
+    /// phase changes. See [`AppLifecyclePhase`] for the phase vocabulary and
+    /// its mapping onto iOS and Android.
+    ///
+    /// Desktop platforms never invoke this.
+    fn on_app_lifecycle(&self, _callback: Box<dyn FnMut(AppLifecyclePhase)>) {}
+
+    /// Registers a callback invoked when the OS signals memory pressure.
+    /// Background transitions are not memory warnings.
+    fn on_memory_warning(&self, _callback: Box<dyn FnMut()>) {}
+
+    /// Registers a foreground-thread callback for OS memory reclamation advice.
+    /// Never invoke inline during registration or from inside a GPUI platform call.
+    /// The default adapter maps an ungraded memory warning to critical pressure.
+    fn on_memory_trim(&self, mut callback: Box<dyn FnMut(MemoryTrimLevel)>) {
+        self.on_memory_warning(Box::new(move || callback(MemoryTrimLevel::Critical)));
+    }
+
+    /// The platform's gesture recognition services, if it provides any
+    /// beyond gpui's portable recognizers. See
+    /// [`PlatformGestures`](crate::PlatformGestures).
+    fn gestures(&self) -> Option<Rc<dyn PlatformGestures>> {
+        None
+    }
+
+    fn set_menus(&self, menus: Vec<Menu>, keymap: &Keymap);
+    fn get_menus(&self) -> Option<Vec<OwnedMenu>> {
+        None
+    }
+
+    fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap);
+    fn perform_dock_menu_action(&self, _action: usize) {}
+    fn add_recent_document(&self, _path: &Path) {}
+    fn update_jump_list(
+        &self,
+        _menus: Vec<MenuItem>,
+        _entries: Vec<SmallVec<[PathBuf; 2]>>,
+    ) -> Task<Vec<SmallVec<[PathBuf; 2]>>> {
+        Task::ready(Vec::new())
+    }
+    fn on_app_menu_action(&self, callback: Box<dyn FnMut(&dyn Action)>);
+    fn on_will_open_app_menu(&self, callback: Box<dyn FnMut()>);
+    fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> bool>);
+
+    fn create_tray(&self, _id: TrayId, _options: TrayOptions, _keymap: &Keymap) -> Result<()> {
+        anyhow::bail!("system tray items are not supported on this platform")
+    }
+
+    fn update_tray(&self, _id: TrayId, _options: TrayOptions, _keymap: &Keymap) -> Result<()> {
+        anyhow::bail!("system tray items are not supported on this platform")
+    }
+
+    fn remove_tray(&self, _id: TrayId) {}
+
+    fn on_tray_event(&self, _callback: Box<dyn FnMut(TrayId, TrayEvent)>) {}
+
+    fn thermal_state(&self) -> ThermalState;
+    fn on_thermal_state_change(&self, callback: Box<dyn FnMut()>);
+
+    fn compositor_name(&self) -> &'static str {
+        ""
+    }
+    fn app_path(&self) -> Result<PathBuf>;
+    fn path_for_auxiliary_executable(&self, name: &str) -> Result<PathBuf>;
+
+    fn set_cursor_style(&self, style: CursorStyle);
+
+    /// Hides the mouse cursor until the user moves the mouse over one of
+    /// this application's windows.
+    fn hide_cursor_until_mouse_moves(&self);
+
+    /// Returns whether the mouse cursor is currently visible.
+    fn is_cursor_visible(&self) -> bool;
+
+    fn should_auto_hide_scrollbars(&self) -> bool;
+
+    fn read_from_clipboard(&self) -> Option<ClipboardItem>;
+    fn write_to_clipboard(&self, item: ClipboardItem);
+    /// Reads the system clipboard, allowing asynchronous platform permission prompts.
+    fn read_from_clipboard_async(&self) -> Task<Result<Option<ClipboardItem>>> {
+        Task::ready(Ok(self.read_from_clipboard()))
+    }
+    /// Writes the system clipboard and reports platform errors.
+    fn write_to_clipboard_async(&self, item: ClipboardItem) -> Task<Result<()>> {
+        self.write_to_clipboard(item);
+        Task::ready(Ok(()))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn read_from_primary(&self) -> Option<ClipboardItem>;
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn write_to_primary(&self, item: ClipboardItem);
+
+    #[cfg(target_os = "macos")]
+    fn read_from_find_pasteboard(&self) -> Option<ClipboardItem>;
+    #[cfg(target_os = "macos")]
+    fn write_to_find_pasteboard(&self, item: ClipboardItem);
+
+    fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>>;
+    fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>>;
+    fn delete_credentials(&self, url: &str) -> Task<Result<()>>;
+
+    fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout>;
+    fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper>;
+    fn on_keyboard_layout_change(&self, callback: Box<dyn FnMut()>);
+}
+
+/// A handle to a platform's display, e.g. a monitor or laptop screen.
+pub trait PlatformDisplay: Debug {
+    /// Get the ID for this display
+    fn id(&self) -> DisplayId;
+
+    /// Returns a stable identifier for this display that can be persisted and used
+    /// across system restarts.
+    fn uuid(&self) -> Result<Uuid>;
+
+    /// Returns the ratio between physical device pixels and logical pixels on
+    /// this display.
+    fn scale_factor(&self) -> f32 {
+        1.0
+    }
+
+    /// Get the bounds for this display
+    fn bounds(&self) -> Bounds<Pixels>;
+
+    /// Get the visible bounds for this display, excluding taskbar/dock areas.
+    /// This is the usable area where windows can be placed without being obscured.
+    /// Defaults to the full display bounds if not overridden.
+    fn visible_bounds(&self) -> Bounds<Pixels> {
+        self.bounds()
+    }
+
+    /// Get the default bounds for this display to place a window
+    fn default_bounds(&self) -> Bounds<Pixels> {
+        let bounds = self.bounds();
+        let center = bounds.center();
+        let clipped_window_size = DEFAULT_WINDOW_SIZE.min(&bounds.size);
+
+        let offset = clipped_window_size / 2.0;
+        let origin = point(center.x - offset.width, center.y - offset.height);
+        Bounds::new(origin, clipped_window_size)
+    }
+}
+
+/// Thermal state of the system
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThermalState {
+    /// System has no thermal constraints
+    Nominal,
+    /// System is slightly constrained, reduce discretionary work
+    Fair,
+    /// System is moderately constrained, reduce CPU/GPU intensive work
+    Serious,
+    /// System is critically constrained, minimize all resource usage
+    Critical,
+}
+
+/// Metadata for a given [ScreenCaptureSource]
+#[derive(Clone)]
+pub struct SourceMetadata {
+    /// Opaque identifier of this screen.
+    pub id: u64,
+    /// Human-readable label for this source.
+    pub label: Option<SharedString>,
+    /// Whether this source is the main display.
+    pub is_main: Option<bool>,
+    /// Video resolution of this source.
+    pub resolution: Size<DevicePixels>,
+}
+
+/// A source of on-screen video content that can be captured.
+pub trait ScreenCaptureSource {
+    /// Returns metadata for this source.
+    fn metadata(&self) -> Result<SourceMetadata>;
+
+    /// Start capture video from this source, invoking the given callback
+    /// with each frame.
+    fn stream(
+        &self,
+        foreground_executor: &ForegroundExecutor,
+        frame_callback: Box<dyn Fn(ScreenCaptureFrame) + Send>,
+    ) -> oneshot::Receiver<Result<Box<dyn ScreenCaptureStream>>>;
+}
+
+/// A video stream captured from a screen.
+pub trait ScreenCaptureStream {
+    /// Returns metadata for this source.
+    fn metadata(&self) -> Result<SourceMetadata>;
+}
+
+/// A frame of video captured from a screen.
+pub struct ScreenCaptureFrame(pub PlatformScreenCaptureFrame);
+
+/// An opaque identifier for a hardware display
+#[derive(PartialEq, Eq, Hash, Copy, Clone)]
+pub struct DisplayId(pub(crate) u64);
+
+impl DisplayId {
+    /// Create a new `DisplayId` from a raw platform display identifier.
+    pub fn new(id: u64) -> Self {
+        Self(id)
+    }
+}
+
+impl From<u64> for DisplayId {
+    fn from(id: u64) -> Self {
+        Self(id)
+    }
+}
+
+impl From<DisplayId> for u64 {
+    fn from(id: DisplayId) -> Self {
+        id.0
+    }
+}
+
+impl Debug for DisplayId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "DisplayId({})", self.0)
+    }
+}
+
+/// Which part of the window to resize
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResizeEdge {
+    /// The top edge
+    Top,
+    /// The top right corner
+    TopRight,
+    /// The right edge
+    Right,
+    /// The bottom right corner
+    BottomRight,
+    /// The bottom edge
+    Bottom,
+    /// The bottom left corner
+    BottomLeft,
+    /// The left edge
+    Left,
+    /// The top left corner
+    TopLeft,
+}
+
+/// A type to describe the appearance of a window
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
+pub enum WindowDecorations {
+    #[default]
+    /// Server side decorations
+    Server,
+    /// Client side decorations
+    Client,
+}
+
+/// A type to describe how this window is currently configured
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
+pub enum Decorations {
+    /// The window is configured to use server side decorations
+    #[default]
+    Server,
+    /// The window is configured to use client side decorations
+    Client {
+        /// The edge tiling state
+        tiling: Tiling,
+    },
+}
+
+/// What window controls this platform supports
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+pub struct WindowControls {
+    /// Whether this platform supports fullscreen
+    pub fullscreen: bool,
+    /// Whether this platform supports maximize
+    pub maximize: bool,
+    /// Whether this platform supports minimize
+    pub minimize: bool,
+    /// Whether this platform supports a window menu
+    pub window_menu: bool,
+}
+
+impl Default for WindowControls {
+    fn default() -> Self {
+        // Assume that we can do anything, unless told otherwise
+        Self {
+            fullscreen: true,
+            maximize: true,
+            minimize: true,
+            window_menu: true,
+        }
+    }
+}
+
+/// A window control button type used in [`WindowButtonLayout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WindowButton {
+    /// The minimize button
+    Minimize,
+    /// The maximize button
+    Maximize,
+    /// The close button
+    Close,
+}
+
+impl WindowButton {
+    /// Returns a stable element ID for rendering this button.
+    pub fn id(&self) -> &'static str {
+        match self {
+            WindowButton::Minimize => "minimize",
+            WindowButton::Maximize => "maximize",
+            WindowButton::Close => "close",
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn index(&self) -> usize {
+        match self {
+            WindowButton::Minimize => 0,
+            WindowButton::Maximize => 1,
+            WindowButton::Close => 2,
+        }
+    }
+}
+
+/// Maximum number of [`WindowButton`]s per side in the titlebar.
+pub const MAX_BUTTONS_PER_SIDE: usize = 3;
+
+/// Describes which [`WindowButton`]s appear on each side of the titlebar.
+///
+/// On Linux, this is read from the desktop environment's configuration
+/// (e.g. GNOME's `gtk-decoration-layout` gsetting) via [`WindowButtonLayout::parse`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowButtonLayout {
+    /// Buttons on the left side of the titlebar.
+    pub left: [Option<WindowButton>; MAX_BUTTONS_PER_SIDE],
+    /// Buttons on the right side of the titlebar.
+    pub right: [Option<WindowButton>; MAX_BUTTONS_PER_SIDE],
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+impl WindowButtonLayout {
+    /// Returns Zed's built-in fallback button layout for Linux titlebars.
+    pub fn linux_default() -> Self {
+        Self {
+            left: [None; MAX_BUTTONS_PER_SIDE],
+            right: [
+                Some(WindowButton::Minimize),
+                Some(WindowButton::Maximize),
+                Some(WindowButton::Close),
+            ],
+        }
+    }
+
+    /// Parses a GNOME-style `button-layout` string (e.g. `"close,minimize:maximize"`).
+    pub fn parse(layout_string: &str) -> Result<Self> {
+        fn parse_side(
+            s: &str,
+            seen_buttons: &mut [bool; MAX_BUTTONS_PER_SIDE],
+            unrecognized: &mut Vec<String>,
+        ) -> [Option<WindowButton>; MAX_BUTTONS_PER_SIDE] {
+            let mut result = [None; MAX_BUTTONS_PER_SIDE];
+            let mut i = 0;
+            for name in s.split(',') {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let button = match trimmed {
+                    "minimize" => Some(WindowButton::Minimize),
+                    "maximize" => Some(WindowButton::Maximize),
+                    "close" => Some(WindowButton::Close),
+                    other => {
+                        unrecognized.push(other.to_string());
+                        None
+                    }
+                };
+                if let Some(button) = button {
+                    if seen_buttons[button.index()] {
+                        continue;
+                    }
+                    if let Some(slot) = result.get_mut(i) {
+                        *slot = Some(button);
+                        seen_buttons[button.index()] = true;
+                        i += 1;
+                    }
+                }
+            }
+            result
+        }
+
+        let (left_str, right_str) = layout_string.split_once(':').unwrap_or(("", layout_string));
+        let mut unrecognized = Vec::new();
+        let mut seen_buttons = [false; MAX_BUTTONS_PER_SIDE];
+        let layout = Self {
+            left: parse_side(left_str, &mut seen_buttons, &mut unrecognized),
+            right: parse_side(right_str, &mut seen_buttons, &mut unrecognized),
+        };
+
+        if !unrecognized.is_empty()
+            && layout.left.iter().all(Option::is_none)
+            && layout.right.iter().all(Option::is_none)
+        {
+            bail!(
+                "button layout string {:?} contains no valid buttons (unrecognized: {})",
+                layout_string,
+                unrecognized.join(", ")
+            );
+        }
+
+        Ok(layout)
+    }
+
+    /// Formats the layout back into a GNOME-style `button-layout` string.
+    #[cfg(test)]
+    pub fn format(&self) -> String {
+        fn format_side(buttons: &[Option<WindowButton>; MAX_BUTTONS_PER_SIDE]) -> String {
+            buttons
+                .iter()
+                .flatten()
+                .map(|button| match button {
+                    WindowButton::Minimize => "minimize",
+                    WindowButton::Maximize => "maximize",
+                    WindowButton::Close => "close",
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        }
+
+        format!("{}:{}", format_side(&self.left), format_side(&self.right))
+    }
+}
+
+/// A type to describe which sides of the window are currently tiled in some way
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash, Default)]
+pub struct Tiling {
+    /// Whether the top edge is tiled
+    pub top: bool,
+    /// Whether the left edge is tiled
+    pub left: bool,
+    /// Whether the right edge is tiled
+    pub right: bool,
+    /// Whether the bottom edge is tiled
+    pub bottom: bool,
+}
+
+impl Tiling {
+    /// Initializes a [`Tiling`] type with all sides tiled
+    pub fn tiled() -> Self {
+        Self {
+            top: true,
+            left: true,
+            right: true,
+            bottom: true,
+        }
+    }
+
+    /// Whether any edge is tiled
+    pub fn is_tiled(&self) -> bool {
+        self.top || self.left || self.right || self.bottom
+    }
+}
+
+/// Callbacks for the accessibility adapter.
+pub struct A11yCallbacks {
+    /// Called when the adapter is activated (a screen reader connects).
+    pub activation: Box<dyn Fn() -> Option<accesskit::TreeUpdate> + Send + 'static>,
+    /// Called when an action is requested by the screen reader.
+    pub action: Box<dyn Fn(accesskit::ActionRequest) + Send + 'static>,
+    /// Called when the adapter is deactivated (screen reader disconnects).
+    pub deactivation: Box<dyn Fn() + Send + 'static>,
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Default)]
+#[expect(missing_docs)]
+pub struct RequestFrameOptions {
+    /// Whether a presentation is required.
+    pub require_presentation: bool,
+    /// Force refresh of all rendering states when true.
+    pub force_render: bool,
+}
+
+/// The application's lifecycle phase, as owned and reported by a mobile OS.
+///
+/// `Inactive` means visible but not receiving input (a system dialog on
+/// top), while `Background` means not visible at all, with process death
+/// possible at any time thereafter.
+///
+/// | Phase        | iOS                          | Android      |
+/// |--------------|------------------------------|--------------|
+/// | `Active`     | `didBecomeActive`            | `onResume`   |
+/// | `Inactive`   | `willResignActive`           | `onPause`    |
+/// | `Background` | `didEnterBackground`         | `onStop`     |
+/// | `Foreground` | `willEnterForeground`        | `onStart`    |
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+pub enum AppLifecyclePhase {
+    /// Foreground and receiving input.
+    Active,
+    /// Foreground (visible) but not receiving input.
+    Inactive,
+    /// Not visible. The GPU surface may be destroyed while backgrounded and
+    /// the process may be killed without further notice.
+    Background,
+    /// Becoming visible again, before input is restored.
+    Foreground,
+}
+
+/// Semantic touch feedback requested from the operating system.
+/// The platform chooses the waveform and respects the user's feedback settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HapticFeedback {
+    /// Moving between discrete choices, such as picker values.
+    Selection,
+    /// Successfully completing an interaction.
+    Confirm,
+    /// Rejecting an interaction.
+    Reject,
+    /// Recognizing a long press.
+    LongPress,
+    /// Beginning a continuous interaction, such as dragging.
+    GestureStart,
+    /// Finishing a continuous interaction.
+    GestureEnd,
+}
+
+/// Requested orientation policy for a mobile host window.
+/// The operating system may override requests on large screens or in multi-window mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScreenOrientation {
+    /// Let the system choose, respecting its rotation settings.
+    #[default]
+    Automatic,
+    /// Fixed portrait orientation.
+    Portrait,
+    /// Fixed landscape orientation.
+    Landscape,
+    /// Portrait rotated 180 degrees from the normal portrait orientation.
+    ReversePortrait,
+    /// Landscape rotated 180 degrees from the normal landscape orientation.
+    ReverseLandscape,
+    /// Keep the orientation currently displayed by the host.
+    Locked,
+}
+
+/// Foreground color of system-bar icons and text, independently of their background.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SystemBarStyle {
+    /// Follow the system light/dark appearance.
+    #[default]
+    Automatic,
+    /// Light icons and text for a dark background.
+    Light,
+    /// Dark icons and text for a light background.
+    Dark,
+}
+
+/// Foreground appearance of the status and navigation bars.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SystemBarAppearance {
+    /// Foreground of the status bar, including the clock and status icons.
+    pub status: SystemBarStyle,
+    /// Foreground of the navigation bar, including buttons or the gesture indicator.
+    pub navigation: SystemBarStyle,
+}
+
+/// System occlusion and host avoidance, in logical pixels from the host window edges.
+/// Use [`Self::effective`] for additional padding inside GPUI's current viewport.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WindowInsets {
+    /// Regions covered by system UI or hardware: status bar, display
+    /// cutouts/notch, home indicator, navigation bars.
+    /// (iOS: `safeAreaInsets`. Android: `WindowInsets` of types
+    /// `systemBars() | displayCutout()`.)
+    pub safe_area: Edges<Pixels>,
+    /// The region covered by the keyboard, when present.
+    /// (iOS: derived from `keyboardWillShow`/frame-change notifications.
+    /// Android: `WindowInsets.Type.ime()`.)
+    pub ime: Edges<Pixels>,
+    /// Space already excluded from the GPUI viewport by the host's placement,
+    /// padding, or keyboard resizing, measured from the same edges as the insets.
+    pub consumed: Edges<Pixels>,
+}
+
+impl WindowInsets {
+    /// Additional space content should avoid, after host avoidance.
+    pub fn effective(&self) -> Edges<Pixels> {
+        Edges {
+            top: (self.safe_area.top.max(self.ime.top) - self.consumed.top).max(px(0.)),
+            right: (self.safe_area.right.max(self.ime.right) - self.consumed.right).max(px(0.)),
+            bottom: (self.safe_area.bottom.max(self.ime.bottom) - self.consumed.bottom).max(px(0.)),
+            left: (self.safe_area.left.max(self.ime.left) - self.consumed.left).max(px(0.)),
+        }
+    }
+}
+
+/// A change in the state of the focused text input.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+pub enum TextInputStateChange {
+    /// An editable element gained focus.
+    FocusGained,
+    /// The focused editable element lost focus.
+    FocusLost,
+    /// The selection or caret moved
+    SelectionChanged,
+    /// The document content changed outside of platform-initiated edits.
+    ContentChanged,
+}
+
+#[expect(missing_docs)]
+pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+    fn supports_autofill(&self) -> bool {
+        false
+    }
+    fn set_autofill_fields(&self, _fields: Vec<crate::AutofillField>) {}
+    fn on_autofill(&self, _callback: Box<dyn Fn(u64, String)>) {}
+    fn on_autofill_focus(&self, _callback: Box<dyn Fn(u64)>) {}
+    fn finish_autofill(&self, _commit: bool) -> Result<()> {
+        anyhow::bail!("system autofill is not supported on this platform")
+    }
+    fn bounds(&self) -> Bounds<Pixels>;
+    fn is_maximized(&self) -> bool;
+    fn window_bounds(&self) -> WindowBounds;
+    fn content_size(&self) -> Size<Pixels>;
+    fn resize(&mut self, size: Size<Pixels>);
+    fn scale_factor(&self) -> f32;
+    fn appearance(&self) -> WindowAppearance;
+    /// Applies the system text-size preference to a base size in logical pixels.
+    /// Platforms without a text-size adapter return the base size unchanged.
+    fn scaled_font_size(&self, base_size: Pixels) -> Pixels {
+        base_size
+    }
+    /// Notifies the window when system font-size conversion changes.
+    fn on_font_size_changed(&self, _callback: Box<dyn FnMut()>) {}
+    /// Whether the system asks applications to reduce nonessential motion.
+    /// Platforms without an adapter return false.
+    fn prefers_reduced_motion(&self) -> bool {
+        false
+    }
+    /// Notifies the window when its reduced-motion preference changes.
+    fn on_reduced_motion_changed(&self, _callback: Box<dyn FnMut()>) {}
+    fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
+    fn mouse_position(&self) -> Point<Pixels>;
+    fn modifiers(&self) -> Modifiers;
+    fn capslock(&self) -> Capslock;
+    fn set_input_handler(&mut self, input_handler: PlatformInputHandler);
+    fn take_input_handler(&mut self) -> Option<PlatformInputHandler>;
+    fn prompt(
+        &self,
+        level: PromptLevel,
+        msg: &str,
+        detail: Option<&str>,
+        answers: &[PromptButton],
+    ) -> Option<oneshot::Receiver<usize>>;
+    fn activate(&self);
+    fn is_active(&self) -> bool;
+    fn is_hovered(&self) -> bool;
+    fn background_appearance(&self) -> WindowBackgroundAppearance;
+    fn set_title(&mut self, title: &str);
+    fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance);
+    fn minimize(&self);
+    fn zoom(&self);
+    fn toggle_fullscreen(&self);
+    fn is_fullscreen(&self) -> bool;
+    fn supports_picture_in_picture(&self) -> bool {
+        false
+    }
+    fn is_picture_in_picture(&self) -> bool {
+        false
+    }
+    fn enter_picture_in_picture(&self, _aspect_ratio: Size<u32>) -> oneshot::Receiver<Result<()>> {
+        let (sender, receiver) = oneshot::channel();
+        let _ = sender.send(Err(anyhow::anyhow!("picture-in-picture is not supported")));
+        receiver
+    }
+    fn on_picture_in_picture_changed(&self, _callback: Box<dyn FnMut(bool)>) {}
+    fn set_picture_in_picture_source_bounds(&self, _bounds: Option<Bounds<Pixels>>) {}
+    fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);
+    /// Returns a non-reentrant wakeup for platforms that schedule frames on demand.
+    /// Multiple requests may be coalesced; the callback must not render synchronously.
+    fn frame_requester(&self) -> Option<Rc<dyn Fn()>> {
+        None
+    }
+    fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>);
+    fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>);
+    fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>);
+    fn on_resize(&self, callback: Box<dyn FnMut(Size<Pixels>, f32)>);
+    fn on_moved(&self, callback: Box<dyn FnMut()>);
+    fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
+    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
+    fn on_close(&self, callback: Box<dyn FnOnce()>);
+    fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
+    fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
+    /// Creates and presents the first frame of an auxiliary platform drag icon.
+    fn create_internal_drag_icon(
+        &self,
+        _session_id: DragSessionId,
+        _logical_size: Size<Pixels>,
+        _scale_factor: f32,
+        _hotspot: Point<Pixels>,
+        _scene: &Scene,
+    ) -> anyhow::Result<()> {
+        Err(anyhow::anyhow!(
+            "platform drag icons are not supported by this platform"
+        ))
+    }
+    /// Updates an existing auxiliary platform drag icon.
+    fn update_internal_drag_icon(
+        &self,
+        _session_id: DragSessionId,
+        _logical_size: Size<Pixels>,
+        _scale_factor: f32,
+        _hotspot: Point<Pixels>,
+        _scene: &Scene,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// Explicitly releases an auxiliary platform drag icon.
+    fn destroy_internal_drag_icon(&self, _session_id: DragSessionId) {}
+    /// Promotes a GPUI process-local drag to the platform drag-and-drop protocol.
+    fn start_internal_drag(
+        &self,
+        _session_id: DragSessionId,
+        _has_icon: bool,
+    ) -> anyhow::Result<()> {
+        Err(anyhow::anyhow!(
+            "internal cross-window drag-and-drop is not supported by this platform"
+        ))
+    }
+    /// Cancels a platform drag previously started by [`Self::start_internal_drag`].
+    fn cancel_internal_drag(&self, _session_id: DragSessionId) {}
+    /// Validates file drag capabilities before allocating a drag icon.
+    fn validate_file_drag(&self, _files: &crate::SystemFileDrag) -> anyhow::Result<()> {
+        anyhow::bail!("native file export is unsupported by this platform")
+    }
+    /// Starts a native file offer alongside the process-local session.
+    fn start_file_drag(
+        &self,
+        _session_id: DragSessionId,
+        _has_icon: bool,
+        _files: crate::SystemFileDrag,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("native file export is unsupported by this platform")
+    }
+    fn draw(&self, scene: &Scene);
+    /// Returns device-local pipeline preparation work that may run off the UI thread.
+    /// Unsupported renderers return None. No drawing or presentation is performed.
+    fn prepare_effect_pipelines(
+        &self,
+        _quads: Vec<crate::EffectShader>,
+        _subtrees: Vec<crate::EffectShader>,
+    ) -> Option<Box<dyn FnOnce() -> anyhow::Result<()> + Send>> {
+        None
+    }
+    /// Returns renderer diagnostics when supported; no GPU synchronization is performed.
+    fn renderer_diagnostics(&self) -> Option<crate::RendererDiagnostics> {
+        None
+    }
+    fn completed_frame(&self) {}
+    fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+    fn is_subpixel_rendering_supported(&self) -> bool;
+    /// Returns whether this window can sample and blur previously painted scene content.
+    fn supports_backdrop_blur(&self) -> bool {
+        false
+    }
+
+    /// Returns whether this window can composite isolated element subtrees.
+    fn supports_subtree_effects(&self) -> bool {
+        false
+    }
+
+    /// Whether the renderer supports GPU particle simulation and drawing.
+    fn supports_gpu_particles(&self) -> bool {
+        false
+    }
+
+    /// Whether the renderer supports GPU fluid simulation and drawing.
+    fn supports_gpu_fluid(&self) -> bool {
+        false
+    }
+
+    /// Whether depth-tested mesh viewports are supported.
+    fn supports_scene3d(&self) -> bool {
+        self.scene3d_support().is_supported()
+    }
+
+    /// Current mesh viewport support and unsupported-backend diagnostics.
+    fn scene3d_support(&self) -> crate::Scene3dSupport {
+        crate::Scene3dSupport::Unsupported(crate::Scene3dUnsupportedReason::BackendUnsupported)
+    }
+
+    /// Releases mesh-rendering caches without invalidating shared 2D resources.
+    /// Unsupported backends do nothing. Does not schedule a frame.
+    fn clear_scene3d_caches(&mut self) {}
+
+    /// Mesh output-cache allocations, including nested UI captures, when supported.
+    fn scene3d_output_cache_stats(&self) -> Option<crate::Scene3dOutputCacheStats> {
+        None
+    }
+
+    /// Sets the shared mesh output-cache budget. Zero disables mesh pixel reuse.
+    /// Unsupported backends do nothing. Does not request a frame or wait for the GPU.
+    fn set_scene3d_output_cache_budget(&mut self, _bytes: u64) {}
+
+    // macOS specific methods
+    fn get_title(&self) -> String {
+        String::new()
+    }
+    fn tabbed_windows(&self) -> Option<Vec<SystemWindowTab>> {
+        None
+    }
+    fn tab_bar_visible(&self) -> bool {
+        false
+    }
+    fn set_edited(&mut self, _edited: bool) {}
+    fn set_document_path(&self, _path: Option<&std::path::Path>) {}
+    #[cfg(target_os = "macos")]
+    fn set_traffic_light_position(&self, _position: Point<Pixels>) {}
+    fn show_character_palette(&self) {}
+    fn titlebar_double_click(&self) {}
+    fn on_move_tab_to_new_window(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_merge_all_windows(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_select_previous_tab(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_select_next_tab(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_toggle_tab_bar(&self, _callback: Box<dyn FnMut()>) {}
+    fn merge_all_windows(&self) {}
+    fn move_tab_to_new_window(&self) {}
+    fn toggle_window_tab_overview(&self) {}
+    fn set_tabbing_identifier(&self, _identifier: Option<String>) {}
+
+    #[cfg(target_os = "windows")]
+    fn get_raw_handle(&self) -> windows::Win32::Foundation::HWND;
+
+    // Linux specific methods
+    fn inner_window_bounds(&self) -> WindowBounds {
+        self.window_bounds()
+    }
+    fn request_decorations(&self, _decorations: WindowDecorations) {}
+    fn show_window_menu(&self, _position: Point<Pixels>) {}
+    fn start_window_move(&self) {}
+    fn start_window_resize(&self, _edge: ResizeEdge) {}
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    fn set_keyboard_interactivity(&self, _mode: layer_shell::KeyboardInteractivity) {}
+
+    fn set_layer_shell_exclusive_zone(&self, _zone: Pixels) {}
+    fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
+    /// Restricts compositor background blur to a surface-local region on Wayland.
+    fn set_background_blur_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
+    fn window_decorations(&self) -> Decorations {
+        Decorations::Server
+    }
+    fn set_app_id(&mut self, _app_id: &str) {}
+    fn map_window(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// Maps or unmaps the platform surface without destroying the logical GPUI window.
+    fn set_mapped(&self, _mapped: bool) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn window_controls(&self) -> WindowControls {
+        WindowControls::default()
+    }
+    fn set_client_inset(&self, _inset: Pixels) {}
+    fn gpu_specs(&self) -> Option<GpuSpecs>;
+
+    fn update_ime_position(&self, _bounds: Bounds<Pixels>);
+
+    // Mobile platform methods.
+
+    /// Requests a mobile screen orientation policy. Returns false when unsupported.
+    /// True means the host accepted the request, not that rotation has completed.
+    fn set_screen_orientation(&self, _orientation: ScreenOrientation) -> bool {
+        false
+    }
+
+    /// Requests system-bar foreground styles. Returns false when unsupported.
+    fn set_system_bar_appearance(&self, _appearance: SystemBarAppearance) -> bool {
+        false
+    }
+
+    /// The regions of this window currently obscured or reserved by the
+    /// system. Zero on platforms without such regions.
+    fn insets(&self) -> WindowInsets {
+        WindowInsets::default()
+    }
+
+    /// Registers a callback invoked whenever [`Self::insets`] change.
+    ///
+    /// Contract: fires continuously during animated transitions (Android
+    /// `WindowInsetsAnimation` progress; on iOS the platform interpolates
+    /// the keyboard animation curve on frame ticks) and is exact at rest.
+    fn on_insets_changed(&self, _callback: Box<dyn FnMut(WindowInsets)>) {}
+
+    /// Sets the handler for the system back action (Android back
+    /// button/gesture; no source on iOS or desktop).
+    fn set_back_handler(&self, _callback: Box<dyn FnMut()>) {}
+
+    /// Observes predictive Back previews without enabling or committing navigation.
+    fn set_back_gesture_handler(&self, _callback: Box<dyn FnMut(crate::BackGestureEvent)>) {}
+
+    /// Declares whether the application would currently handle the system
+    /// back action (e.g. navigation depth > 0).
+    fn set_back_enabled(&self, _enabled: bool) {}
+
+    /// Requests that the soft keyboard be shown.
+    fn show_soft_keyboard(&self) {}
+
+    /// Requests that the soft keyboard be hidden.
+    fn hide_soft_keyboard(&self) {}
+
+    /// Inform the operating system that the text input state has changed
+    fn text_input_state_changed(&self, _change: TextInputStateChange) {}
+
+    fn play_system_bell(&self) {}
+
+    /// Requests semantic haptic feedback. Returns false when unsupported or declined.
+    /// A true result is not proof that the device physically vibrated.
+    fn perform_haptic_feedback(&self, _feedback: HapticFeedback) -> bool {
+        false
+    }
+
+    /// Initialize the accessibility adapter with callbacks.
+    fn a11y_init(&self, _callbacks: A11yCallbacks) {}
+
+    /// Provide a TreeUpdate to the accessibility adapter.
+    fn a11y_tree_update(&self, _tree_update: accesskit::TreeUpdate) {}
+
+    /// Inform the adapter of updated window bounds.
+    fn a11y_update_window_bounds(&self) {}
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn as_test(&mut self) -> Option<&mut TestWindow> {
+        None
+    }
+
+    /// Renders the given scene to a texture and returns the pixel data as an RGBA image.
+    /// This does not present the frame to screen - useful for visual testing where we want
+    /// to capture what would be rendered without displaying it or requiring the window to be visible.
+    #[cfg(any(test, feature = "test-support"))]
+    fn render_to_image(&self, _scene: &Scene) -> Result<RgbaImage> {
+        anyhow::bail!("render_to_image not implemented for this platform")
+    }
+}
+
+/// A renderer for headless windows that can produce real rendered output.
+#[cfg(any(test, feature = "test-support"))]
+pub trait PlatformHeadlessRenderer {
+    /// Render a scene and return the result as an RGBA image.
+    fn render_scene_to_image(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+    ) -> Result<RgbaImage>;
+
+    /// Render a scene to an offscreen target without reading the result back.
+    ///
+    /// This is the headless analogue of presenting a frame: it performs the
+    /// same CPU-side scene encoding and GPU submission as drawing to a real
+    /// window, but doesn't block on GPU completion or copy pixels back.
+    fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> Result<()>;
+
+    /// Returns the sprite atlas used by this renderer.
+    fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+}
+
+/// Type alias for runnables with metadata.
+#[doc(hidden)]
+pub type RunnableVariant = Runnable<RunnableMeta>;
+
+#[doc(hidden)]
+pub type TimerResolutionGuard = gpui_util::Deferred<Box<dyn FnOnce() + Send>>;
+
+#[doc(hidden)]
+pub enum TasksIncluded {
+    OnlyCompleted,
+    CompletedAndRunning,
+}
+
+/// This type is public so that our test macro can generate and use it, but it should not
+/// be considered part of our public API.
+#[doc(hidden)]
+pub trait PlatformDispatcher: Send + Sync {
+    fn is_main_thread(&self) -> bool;
+    fn dispatch(&self, runnable: RunnableVariant, priority: Priority);
+    fn dispatch_on_main_thread(&self, runnable: RunnableVariant, priority: Priority);
+    fn dispatch_after(&self, duration: Duration, runnable: RunnableVariant);
+
+    fn spawn_realtime(&self, f: Box<dyn FnOnce() + Send>);
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn increase_timer_resolution(&self) -> TimerResolutionGuard {
+        gpui_util::defer(Box::new(|| {}))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn as_test(&self) -> Option<&TestDispatcher> {
+        None
+    }
+
+    // This cfg must match the `bench_dispatcher` module's, which implements
+    // this method whenever it compiles.
+    #[cfg(any(test, feature = "bench"))]
+    fn as_bench(&self) -> Option<&BenchDispatcher> {
+        None
+    }
+}
+
+#[expect(missing_docs)]
+pub trait PlatformTextSystem: Send + Sync {
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()>;
+    /// Get all available font names.
+    fn all_font_names(&self) -> Vec<String>;
+    /// Get the font ID for a font descriptor.
+    fn font_id(&self, descriptor: &Font) -> Result<FontId>;
+    /// Get metrics for a font.
+    fn font_metrics(&self, font_id: FontId) -> FontMetrics;
+    /// Get typographic bounds for a glyph.
+    fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>>;
+    /// Get the advance width for a glyph.
+    fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>>;
+    /// Get the glyph ID for a character.
+    fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId>;
+    /// Get raster bounds for a glyph.
+    fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>>;
+    /// Rasterize a glyph.
+    fn rasterize_glyph(
+        &self,
+        params: &RenderGlyphParams,
+        raster_bounds: Bounds<DevicePixels>,
+    ) -> Result<(Size<DevicePixels>, Vec<u8>)>;
+    /// Layout a line of text with the given font runs.
+    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout;
+    /// Returns the recommended text rendering mode for the given font and size.
+    fn recommended_rendering_mode(&self, _font_id: FontId, _font_size: Pixels)
+    -> TextRenderingMode;
+    /// Returns the dilation level to use for a glyph painted in the given color.
+    fn glyph_dilation_for_color(&self, _color: Hsla) -> u8 {
+        0
+    }
+}
+
+#[expect(missing_docs)]
+pub struct NoopTextSystem;
+
+#[expect(missing_docs)]
+impl NoopTextSystem {
+    #[allow(dead_code)]
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl PlatformTextSystem for NoopTextSystem {
+    fn add_fonts(&self, _fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        Ok(())
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn font_id(&self, _descriptor: &Font) -> Result<FontId> {
+        Ok(FontId(1))
+    }
+
+    fn font_metrics(&self, _font_id: FontId) -> FontMetrics {
+        FontMetrics {
+            units_per_em: 1000,
+            ascent: 1025.0,
+            descent: -275.0,
+            line_gap: 0.0,
+            underline_position: -95.0,
+            underline_thickness: 60.0,
+            cap_height: 698.0,
+            x_height: 516.0,
+            bounding_box: Bounds {
+                origin: Point {
+                    x: -260.0,
+                    y: -245.0,
+                },
+                size: Size {
+                    width: 1501.0,
+                    height: 1364.0,
+                },
+            },
+        }
+    }
+
+    fn typographic_bounds(&self, _font_id: FontId, _glyph_id: GlyphId) -> Result<Bounds<f32>> {
+        Ok(Bounds {
+            origin: Point { x: 54.0, y: 0.0 },
+            size: size(392.0, 528.0),
+        })
+    }
+
+    fn advance(&self, _font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
+        Ok(size(600.0 * glyph_id.0 as f32, 0.0))
+    }
+
+    fn glyph_for_char(&self, _font_id: FontId, ch: char) -> Option<GlyphId> {
+        Some(GlyphId(ch.len_utf16() as u32))
+    }
+
+    fn glyph_raster_bounds(&self, _params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        Ok(Default::default())
+    }
+
+    fn rasterize_glyph(
+        &self,
+        _params: &RenderGlyphParams,
+        raster_bounds: Bounds<DevicePixels>,
+    ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        Ok((raster_bounds.size, Vec::new()))
+    }
+
+    fn layout_line(&self, text: &str, font_size: Pixels, _runs: &[FontRun]) -> LineLayout {
+        let mut position = px(0.);
+        let metrics = self.font_metrics(FontId(0));
+        let em_width = font_size
+            * self
+                .advance(FontId(0), self.glyph_for_char(FontId(0), 'm').unwrap())
+                .unwrap()
+                .width
+            / metrics.units_per_em as f32;
+        let mut glyphs = Vec::new();
+        for (ix, c) in text.char_indices() {
+            if let Some(glyph) = self.glyph_for_char(FontId(0), c) {
+                glyphs.push(ShapedGlyph {
+                    id: glyph,
+                    position: point(position, px(0.)),
+                    index: ix,
+                    cluster_end: ix + c.len_utf8(),
+                    advance: em_width * if glyph.0 == 2 { 2.0 } else { 1.0 },
+                    is_rtl: false,
+                    is_emoji: glyph.0 == 2,
+                });
+                if glyph.0 == 2 {
+                    position += em_width * 2.0;
+                } else {
+                    position += em_width;
+                }
+            } else {
+                position += em_width
+            }
+        }
+        let mut runs = Vec::default();
+        if !glyphs.is_empty() {
+            runs.push(ShapedRun {
+                font_id: FontId(0),
+                glyphs,
+            });
+        } else {
+            position = px(0.);
+        }
+
+        LineLayout {
+            font_size,
+            width: position,
+            ascent: font_size * (metrics.ascent / metrics.units_per_em as f32),
+            descent: font_size * (metrics.descent / metrics.units_per_em as f32),
+            runs,
+            len: text.len(),
+        }
+    }
+
+    fn recommended_rendering_mode(
+        &self,
+        _font_id: FontId,
+        _font_size: Pixels,
+    ) -> TextRenderingMode {
+        TextRenderingMode::Grayscale
+    }
+}
+
+// Adapted from https://github.com/microsoft/terminal/blob/1283c0f5b99a2961673249fa77c6b986efb5086c/src/renderer/atlas/dwrite.cpp
+// Copyright (c) Microsoft Corporation.
+// Licensed under the MIT license.
+/// Compute gamma correction ratios for subpixel text rendering.
+#[allow(dead_code)]
+pub fn get_gamma_correction_ratios(gamma: f32) -> [f32; 4] {
+    const GAMMA_INCORRECT_TARGET_RATIOS: [[f32; 4]; 13] = [
+        [0.0000 / 4.0, 0.0000 / 4.0, 0.0000 / 4.0, 0.0000 / 4.0], // gamma = 1.0
+        [0.0166 / 4.0, -0.0807 / 4.0, 0.2227 / 4.0, -0.0751 / 4.0], // gamma = 1.1
+        [0.0350 / 4.0, -0.1760 / 4.0, 0.4325 / 4.0, -0.1370 / 4.0], // gamma = 1.2
+        [0.0543 / 4.0, -0.2821 / 4.0, 0.6302 / 4.0, -0.1876 / 4.0], // gamma = 1.3
+        [0.0739 / 4.0, -0.3963 / 4.0, 0.8167 / 4.0, -0.2287 / 4.0], // gamma = 1.4
+        [0.0933 / 4.0, -0.5161 / 4.0, 0.9926 / 4.0, -0.2616 / 4.0], // gamma = 1.5
+        [0.1121 / 4.0, -0.6395 / 4.0, 1.1588 / 4.0, -0.2877 / 4.0], // gamma = 1.6
+        [0.1300 / 4.0, -0.7649 / 4.0, 1.3159 / 4.0, -0.3080 / 4.0], // gamma = 1.7
+        [0.1469 / 4.0, -0.8911 / 4.0, 1.4644 / 4.0, -0.3234 / 4.0], // gamma = 1.8
+        [0.1627 / 4.0, -1.0170 / 4.0, 1.6051 / 4.0, -0.3347 / 4.0], // gamma = 1.9
+        [0.1773 / 4.0, -1.1420 / 4.0, 1.7385 / 4.0, -0.3426 / 4.0], // gamma = 2.0
+        [0.1908 / 4.0, -1.2652 / 4.0, 1.8650 / 4.0, -0.3476 / 4.0], // gamma = 2.1
+        [0.2031 / 4.0, -1.3864 / 4.0, 1.9851 / 4.0, -0.3501 / 4.0], // gamma = 2.2
+    ];
+
+    const NORM13: f32 = ((0x10000 as f64) / (255.0 * 255.0) * 4.0) as f32;
+    const NORM24: f32 = ((0x100 as f64) / (255.0) * 4.0) as f32;
+
+    let index = ((gamma * 10.0).round() as usize).clamp(10, 22) - 10;
+    let ratios = GAMMA_INCORRECT_TARGET_RATIOS[index];
+
+    [
+        ratios[0] * NORM13,
+        ratios[1] * NORM24,
+        ratios[2] * NORM13,
+        ratios[3] * NORM24,
+    ]
+}
+
+#[derive(PartialEq, Eq, Hash, Clone)]
+#[expect(missing_docs)]
+pub enum AtlasKey {
+    Glyph(RenderGlyphParams),
+    Svg(RenderSvgParams),
+    ColorSvg(RenderColorSvgParams),
+    Image(RenderImageParams),
+    /// Image residency managed by decoded-frame and recorded-scene ownership.
+    #[doc(hidden)]
+    TransientImage(RenderImageParams),
+}
+
+impl AtlasKey {
+    #[cfg_attr(
+        all(
+            any(target_os = "linux", target_os = "freebsd"),
+            not(feature = "wayland")
+        ),
+        allow(dead_code)
+    )]
+    /// Returns the texture kind for this atlas key.
+    pub fn texture_kind(&self) -> AtlasTextureKind {
+        match self {
+            AtlasKey::Glyph(params) => {
+                if params.is_emoji {
+                    AtlasTextureKind::Polychrome
+                } else if params.subpixel_rendering {
+                    AtlasTextureKind::Subpixel
+                } else {
+                    AtlasTextureKind::Monochrome
+                }
+            }
+            AtlasKey::Svg(_) => AtlasTextureKind::Monochrome,
+            AtlasKey::ColorSvg(_) => AtlasTextureKind::Polychrome,
+            AtlasKey::Image(_) | AtlasKey::TransientImage(_) => AtlasTextureKind::Polychrome,
+        }
+    }
+}
+
+impl From<RenderGlyphParams> for AtlasKey {
+    fn from(params: RenderGlyphParams) -> Self {
+        Self::Glyph(params)
+    }
+}
+
+impl From<RenderSvgParams> for AtlasKey {
+    fn from(params: RenderSvgParams) -> Self {
+        Self::Svg(params)
+    }
+}
+
+impl From<RenderColorSvgParams> for AtlasKey {
+    fn from(params: RenderColorSvgParams) -> Self {
+        Self::ColorSvg(params)
+    }
+}
+
+impl From<RenderImageParams> for AtlasKey {
+    fn from(params: RenderImageParams) -> Self {
+        Self::Image(params)
+    }
+}
+
+#[expect(missing_docs)]
+pub trait PlatformAtlas {
+    /// Backend-owned context for device-local resource creation. Unsupported backends return None.
+    fn renderer_context(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        None
+    }
+
+    fn get_or_insert_with<'a>(
+        &self,
+        key: &AtlasKey,
+        build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
+    ) -> Result<Option<AtlasTile>>;
+    fn remove(&self, key: &AtlasKey);
+
+    /// Pins an `AtlasKey::TransientImage` while its decoded frame or a recorded scene is alive.
+    /// Multiple lifetimes can refer to the same immutable image key.
+    #[doc(hidden)]
+    fn retain_image(&self, _key: &RenderImageParams, _lifetime: std::sync::Weak<()>) {}
+
+    /// Retains an SVG tile in the bounded atlas cache and returns a scene ownership token.
+    /// Only `AtlasKey::Svg` and `AtlasKey::ColorSvg` are accepted.
+    #[doc(hidden)]
+    fn retain_svg(&self, _key: &AtlasKey, _size: Size<DevicePixels>) -> Arc<()> {
+        Arc::new(())
+    }
+
+    /// Collects expired image tiles and excess SVG tiles not held by recorded scenes.
+    #[doc(hidden)]
+    fn collect_unused_images(&self) {}
+}
+
+#[doc(hidden)]
+pub struct AtlasTextureList<T> {
+    pub textures: Vec<Option<T>>,
+    pub free_list: Vec<usize>,
+}
+
+impl<T> Default for AtlasTextureList<T> {
+    fn default() -> Self {
+        Self {
+            textures: Vec::default(),
+            free_list: Vec::default(),
+        }
+    }
+}
+
+impl<T> ops::Index<usize> for AtlasTextureList<T> {
+    type Output = Option<T>;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        &self.textures[index]
+    }
+}
+
+impl<T> AtlasTextureList<T> {
+    #[allow(unused)]
+    pub fn drain(&mut self) -> std::vec::Drain<'_, Option<T>> {
+        self.free_list.clear();
+        self.textures.drain(..)
+    }
+
+    #[allow(dead_code)]
+    pub fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut T> {
+        self.textures.iter_mut().flatten()
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[repr(C)]
+#[expect(missing_docs)]
+pub struct AtlasTile {
+    /// The texture this tile belongs to.
+    pub texture_id: AtlasTextureId,
+    /// The unique ID of this tile within its texture.
+    pub tile_id: TileId,
+    /// Padding around the tile content in pixels.
+    pub padding: u32,
+    /// The bounds of this tile within the texture.
+    pub bounds: Bounds<DevicePixels>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(C)]
+#[expect(missing_docs)]
+pub struct AtlasTextureId {
+    // We use u32 instead of usize for Metal Shader Language compatibility
+    /// The index of this texture in the atlas.
+    pub index: u32,
+    /// The kind of content stored in this texture.
+    pub kind: AtlasTextureKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(C)]
+#[cfg_attr(
+    all(
+        any(target_os = "linux", target_os = "freebsd"),
+        not(feature = "wayland")
+    ),
+    allow(dead_code)
+)]
+#[expect(missing_docs)]
+pub enum AtlasTextureKind {
+    Monochrome = 0,
+    Polychrome = 1,
+    Subpixel = 2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(C)]
+#[expect(missing_docs)]
+pub struct TileId(pub u32);
+
+impl From<etagere::AllocId> for TileId {
+    fn from(id: etagere::AllocId) -> Self {
+        Self(id.serialize())
+    }
+}
+
+impl From<TileId> for etagere::AllocId {
+    fn from(id: TileId) -> Self {
+        Self::deserialize(id.0)
+    }
+}
+
+#[expect(missing_docs)]
+pub struct PlatformInputHandler {
+    cx: AsyncWindowContext,
+    handler: Box<dyn InputHandler>,
+    pointer_mapping: PointerMapping,
+}
+
+#[expect(missing_docs)]
+#[cfg_attr(
+    all(
+        any(target_os = "linux", target_os = "freebsd"),
+        not(feature = "wayland")
+    ),
+    allow(dead_code)
+)]
+impl PlatformInputHandler {
+    pub fn new(cx: AsyncWindowContext, handler: Box<dyn InputHandler>) -> Self {
+        Self {
+            cx,
+            handler,
+            pointer_mapping: PointerMapping::default(),
+        }
+    }
+
+    pub(crate) fn with_pointer_mapping(mut self, mapping: PointerMapping) -> Self {
+        self.pointer_mapping = mapping;
+        self
+    }
+
+    pub(crate) fn pointer_mapping(&self) -> &PointerMapping {
+        &self.pointer_mapping
+    }
+
+    pub(crate) fn set_pointer_mapping(&mut self, mapping: PointerMapping) {
+        self.pointer_mapping = mapping;
+    }
+
+    fn display_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        self.pointer_mapping
+            .bounds_to_display(bounds)
+            .unwrap_or(bounds)
+    }
+
+    pub fn selected_text_range(&mut self, ignore_disabled_input: bool) -> Option<UTF16Selection> {
+        self.cx
+            .update(|window, cx| {
+                self.handler
+                    .selected_text_range(ignore_disabled_input, window, cx)
+            })
+            .ok()
+            .flatten()
+    }
+
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    pub fn marked_text_range(&mut self) -> Option<Range<usize>> {
+        self.cx
+            .update(|window, cx| self.handler.marked_text_range(window, cx))
+            .ok()
+            .flatten()
+    }
+
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "freebsd", target_os = "windows"),
+        allow(dead_code)
+    )]
+    pub fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+    ) -> Option<String> {
+        self.cx
+            .update(|window, cx| {
+                self.handler
+                    .text_for_range(range_utf16, adjusted, window, cx)
+            })
+            .ok()
+            .flatten()
+    }
+
+    pub fn replace_text_in_range(&mut self, replacement_range: Option<Range<usize>>, text: &str) {
+        self.cx
+            .update(|window, cx| {
+                self.handler
+                    .replace_text_in_range(replacement_range, text, window, cx);
+            })
+            .ok();
+    }
+
+    pub fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+    ) {
+        self.cx
+            .update(|window, cx| {
+                self.handler.replace_and_mark_text_in_range(
+                    range_utf16,
+                    new_text,
+                    new_selected_range,
+                    window,
+                    cx,
+                )
+            })
+            .ok();
+    }
+
+    pub fn replace_and_mark_text_with_selection(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        text: &str,
+        selection: PreeditSelection,
+    ) {
+        self.cx
+            .update(|window, cx| {
+                self.handler.replace_and_mark_text_with_selection(
+                    range_utf16,
+                    text,
+                    selection,
+                    window,
+                    cx,
+                );
+            })
+            .ok();
+    }
+
+    pub fn surrounding_text(&mut self, max_bytes: usize) -> Option<crate::SurroundingText> {
+        self.cx
+            .update(|window, cx| self.handler.surrounding_text(max_bytes, window, cx))
+            .ok()
+            .flatten()
+    }
+
+    pub fn input_focus_id(&mut self) -> Option<crate::FocusId> {
+        self.cx.update(|window, _| window.focus).ok().flatten()
+    }
+
+    pub fn delete_surrounding_text(&mut self, before_utf16: usize, after_utf16: usize) -> bool {
+        self.cx
+            .update(|window, cx| {
+                self.handler
+                    .delete_surrounding_text(before_utf16, after_utf16, window, cx)
+            })
+            .unwrap_or(false)
+    }
+
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    pub fn unmark_text(&mut self) {
+        self.cx
+            .update(|window, cx| self.handler.unmark_text(window, cx))
+            .ok();
+    }
+
+    pub fn bounds_for_range(&mut self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>> {
+        self.cx
+            .update(|window, cx| self.handler.bounds_for_range(range_utf16, window, cx))
+            .ok()
+            .flatten()
+            .map(|bounds| self.display_bounds(bounds))
+    }
+
+    #[allow(dead_code)]
+    pub fn apple_press_and_hold_enabled(&mut self) -> bool {
+        self.handler.apple_press_and_hold_enabled()
+    }
+
+    pub fn dispatch_input(&mut self, input: &str, window: &mut Window, cx: &mut App) {
+        self.handler.replace_text_in_range(None, input, window, cx);
+    }
+
+    pub fn compute_ime_candidate_bounds(
+        marked_range: Option<Range<usize>>,
+        selection: &UTF16Selection,
+        mut bounds_for_range: impl FnMut(Range<usize>) -> Option<Bounds<Pixels>>,
+    ) -> Option<Bounds<Pixels>> {
+        if let Some(marked_range) = marked_range {
+            // Default to the start of the marked (composing) range.
+            let mut line_start = marked_range.start;
+
+            // Walk backward from the caret looking for a line break. A change in
+            // the Y coordinate means we crossed into the previous visual line, so
+            // the line start is one position after the break point.
+            let caret = if selection.reversed {
+                selection.range.start
+            } else {
+                selection.range.end
+            };
+            if let Some(caret_bounds) = bounds_for_range(caret..caret) {
+                for i in (marked_range.start..caret).rev() {
+                    if let Some(b) = bounds_for_range(i..i) {
+                        if (b.origin.y - caret_bounds.origin.y).abs() > px(0.1) {
+                            line_start = i + 1;
+                            break;
+                        }
+                    }
+                }
+            }
+            bounds_for_range(line_start..line_start)
+        } else {
+            // No active composition — use the selection endpoint.
+            let offset = if selection.reversed {
+                selection.range.start
+            } else {
+                selection.range.end
+            };
+            bounds_for_range(offset..offset)
+        }
+    }
+
+    pub fn selected_bounds(&mut self, window: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
+        let marked_range = self.handler.marked_text_range(window, cx);
+        let selection = self.handler.selected_text_range(true, window, cx)?;
+        Self::compute_ime_candidate_bounds(marked_range, &selection, |range| {
+            self.handler.bounds_for_range(range, window, cx)
+        })
+        .map(|bounds| self.display_bounds(bounds))
+    }
+
+    pub fn ime_candidate_bounds(&mut self) -> Option<Bounds<Pixels>> {
+        // Resolve the composing line in source coordinates before transforming its bounds.
+        // Rotation or shear must not make characters on one line look like different lines.
+        self.cx
+            .clone()
+            .update(|window, cx| self.selected_bounds(window, cx))
+            .ok()
+            .flatten()
+    }
+
+    #[allow(unused)]
+    pub fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize> {
+        let point = self.pointer_mapping.map(point);
+        self.cx
+            .update(|window, cx| self.handler.character_index_for_point(point, window, cx))
+            .ok()
+            .flatten()
+    }
+
+    /// See [`InputHandler::set_selected_text_range`].
+    pub fn set_selected_text_range(&mut self, range_utf16: Range<usize>) {
+        self.cx
+            .update(|window, cx| {
+                self.handler
+                    .set_selected_text_range(range_utf16, window, cx)
+            })
+            .ok();
+    }
+
+    /// See [`InputHandler::element_bounds`].
+    pub fn element_bounds(&mut self) -> Option<Bounds<Pixels>> {
+        self.cx
+            .update(|window, cx| self.handler.element_bounds(window, cx))
+            .ok()
+            .flatten()
+            .map(|bounds| self.display_bounds(bounds))
+    }
+
+    /// Scrolls the focused editor's content by a delta in displayed logical pixels.
+    pub fn scroll_text_input(&mut self, delta: Point<Pixels>) -> bool {
+        let origin = self
+            .element_bounds()
+            .map_or_default(|bounds| bounds.center());
+        let delta = self.pointer_mapping.map(origin + delta) - self.pointer_mapping.map(origin);
+        self.cx
+            .update(|window, cx| self.handler.scroll_text_input(delta, window, cx))
+            .unwrap_or(false)
+    }
+
+    /// See [`InputHandler::text_length_utf16`].
+    pub fn text_length_utf16(&mut self) -> Option<usize> {
+        self.cx
+            .update(|window, cx| self.handler.text_length_utf16(window, cx))
+            .ok()
+            .flatten()
+    }
+
+    #[allow(dead_code)]
+    pub fn accepts_text_input(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        self.handler.accepts_text_input(window, cx)
+    }
+
+    #[allow(dead_code)]
+    pub fn query_accepts_text_input(&mut self) -> bool {
+        self.cx
+            .update(|window, cx| self.handler.accepts_text_input(window, cx))
+            .unwrap_or(true)
+    }
+
+    /// Returns the focused editor's text entry mode.
+    pub fn text_input_mode(&mut self) -> crate::TextInputMode {
+        self.cx
+            .update(|window, cx| self.handler.text_input_mode(window, cx))
+            .unwrap_or_default()
+    }
+
+    /// Returns the focused editor's keyboard layout hint.
+    pub fn text_input_purpose(&mut self) -> crate::TextInputPurpose {
+        self.cx
+            .update(|window, cx| self.handler.text_input_purpose(window, cx))
+            .unwrap_or_default()
+    }
+
+    /// Returns the focused editor's software keyboard action override.
+    pub fn text_input_action(&mut self) -> Option<crate::TextInputAction> {
+        self.cx
+            .update(|window, cx| self.handler.text_input_action(window, cx))
+            .ok()
+            .flatten()
+    }
+
+    /// Dispatches an action requested by the software keyboard.
+    pub fn perform_text_input_action(&mut self, action: crate::TextInputAction) -> bool {
+        self.cx
+            .update(|window, cx| self.handler.perform_text_input_action(action, window, cx))
+            .unwrap_or(false)
+    }
+
+    #[allow(dead_code)]
+    pub fn query_prefers_ime_for_printable_keys(&mut self) -> bool {
+        self.cx
+            .update(|window, cx| self.handler.prefers_ime_for_printable_keys(window, cx))
+            .unwrap_or(false)
+    }
+}
+
+/// A struct representing a selection in a text buffer, in UTF16 characters.
+/// This is different from a range because the head may be before the tail.
+#[derive(Debug)]
+pub struct UTF16Selection {
+    /// The range of text in the document this selection corresponds to
+    /// in UTF16 characters.
+    pub range: Range<usize>,
+    /// Whether the head of this selection is at the start (true), or end (false)
+    /// of the range
+    pub reversed: bool,
+}
+
+/// Cursor or selection inside IME preedit text, relative to that text in UTF-16 code units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreeditSelection {
+    /// A caret when both offsets are equal, otherwise a selection with its caret at `head`.
+    Range {
+        /// The fixed endpoint of the selection.
+        anchor: usize,
+        /// The moving endpoint of the selection.
+        head: usize,
+    },
+    /// Display the preedit text without a caret or selection highlight.
+    Hidden,
+}
+
+impl PreeditSelection {
+    /// The ordered selected range, or `None` for a hidden cursor.
+    pub fn range(self) -> Option<Range<usize>> {
+        match self {
+            Self::Range { anchor, head } => Some(anchor.min(head)..anchor.max(head)),
+            Self::Hidden => None,
+        }
+    }
+}
+
+/// Zed's interface for handling text input from the platform's IME system
+/// This is currently a 1:1 exposure of the NSTextInputClient API:
+///
+/// <https://developer.apple.com/documentation/appkit/nstextinputclient>
+pub trait InputHandler: 'static {
+    /// Overrides the software keyboard action. `None` uses the editor mode's default.
+    /// Physical Enter key behavior is unaffected.
+    fn text_input_action(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<crate::TextInputAction> {
+        None
+    }
+
+    /// Handles a software keyboard action after composition has completed.
+    /// Return true when handled. Backends may dispatch Enter for an unhandled Done.
+    /// Navigation and other actions require an explicit handler.
+    fn perform_text_input_action(
+        &mut self,
+        _action: crate::TextInputAction,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> bool {
+        false
+    }
+
+    /// Get the range of the user's currently selected text, if any
+    /// Corresponds to [selectedRange()](https://developer.apple.com/documentation/appkit/nstextinputclient/1438242-selectedrange)
+    ///
+    /// Return value is in terms of UTF-16 characters, from 0 to the length of the document
+    fn selected_text_range(
+        &mut self,
+        ignore_disabled_input: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<UTF16Selection>;
+
+    /// Get the range of the currently marked text, if any
+    /// Corresponds to [markedRange()](https://developer.apple.com/documentation/appkit/nstextinputclient/1438250-markedrange)
+    ///
+    /// Return value is in terms of UTF-16 characters, from 0 to the length of the document
+    fn marked_text_range(&mut self, window: &mut Window, cx: &mut App) -> Option<Range<usize>>;
+
+    /// Get the text for the given document range in UTF-16 characters
+    /// Corresponds to [attributedSubstring(forProposedRange: actualRange:)](https://developer.apple.com/documentation/appkit/nstextinputclient/1438238-attributedsubstring)
+    ///
+    /// range_utf16 is in terms of UTF-16 characters
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<String>;
+
+    /// Replace the text in the given document range with the given text
+    /// Corresponds to [insertText(_:replacementRange:)](https://developer.apple.com/documentation/appkit/nstextinputclient/1438258-inserttext)
+    ///
+    /// replacement_range is in terms of UTF-16 characters
+    fn replace_text_in_range(
+        &mut self,
+        replacement_range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut App,
+    );
+
+    /// Replace the text in the given document range with the given text,
+    /// and mark the given text as part of an IME 'composing' state
+    /// Corresponds to [setMarkedText(_:selectedRange:replacementRange:)](https://developer.apple.com/documentation/appkit/nstextinputclient/1438246-setmarkedtext)
+    ///
+    /// range_utf16 is in terms of UTF-16 characters
+    /// new_selected_range is relative to new_text, in UTF-16 code units
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut App,
+    );
+
+    /// Replace and mark text with a directed preedit selection or hidden cursor.
+    /// `range_utf16` is document-relative; `selection` is relative to `new_text`.
+    ///
+    /// The default forwards an ordered range to `replace_and_mark_text_in_range`.
+    /// Hidden cursors use that method's default position. Override to preserve
+    /// selection direction and cursor visibility.
+    fn replace_and_mark_text_with_selection(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        selection: PreeditSelection,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.replace_and_mark_text_in_range(range_utf16, new_text, selection.range(), window, cx);
+    }
+
+    /// Return committed text around the selection, bounded by `max_bytes` UTF-8 bytes.
+    /// Exclude preedit text; retain the complete selection and its direction.
+    /// Return `None` for sensitive fields or when surrounding text is unavailable.
+    /// Handlers providing snapshots should also implement `delete_surrounding_text`.
+    fn surrounding_text(
+        &mut self,
+        _max_bytes: usize,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<crate::SurroundingText> {
+        None
+    }
+
+    /// Delete UTF-16 code units before and after the selection, preserving the
+    /// selected text, direction and resulting cursor position. Preedit must have
+    /// been removed first. Return `false` without changes if unsupported or invalid.
+    fn delete_surrounding_text(
+        &mut self,
+        _before_utf16: usize,
+        _after_utf16: usize,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> bool {
+        false
+    }
+
+    /// Remove the IME 'composing' state from the document
+    /// Corresponds to [unmarkText()](https://developer.apple.com/documentation/appkit/nstextinputclient/1438239-unmarktext)
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut App);
+
+    /// Get the bounds of the given document range in window-relative source coordinates.
+    /// Corresponds to [firstRect(forCharacterRange:actualRange:)](https://developer.apple.com/documentation/appkit/nstextinputclient/1438240-firstrect)
+    ///
+    /// This is used for positioning the IME candidate window. Handlers registered with
+    /// [`Window::handle_input`] inside an affine pointer scope are mapped to displayed
+    /// window coordinates by GPUI; platform backends perform any screen conversion.
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Bounds<Pixels>>;
+
+    /// Get the character offset for the given point in terms of UTF16 characters
+    /// The point is in window-relative source coordinates of the registered pointer scope.
+    ///
+    /// Corresponds to [characterIndexForPoint:](https://developer.apple.com/documentation/appkit/nstextinputclient/characterindex(for:))
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<usize>;
+
+    /// Set the range of the user's currently selected text.
+    ///
+    /// This is the reverse data-flow direction from [`Self::selected_text_range`]:
+    /// platforms call it when the system text machinery moves the selection on the
+    /// application's behalf — e.g. the user drags a system selection handle or
+    /// invokes Select All from system UI (iOS `UITextInput setSelectedTextRange:`,
+    /// Android `InputConnection.setSelection`).
+    ///
+    /// range_utf16 is in terms of UTF-16 characters, from 0 to the length of the document
+    fn set_selected_text_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
+
+    /// Get the bounds of the focused text element in window-relative source coordinates, if known.
+    /// Affine pointer scopes map these bounds to displayed window coordinates.
+    ///
+    /// This is the pull counterpart to the [`PlatformWindow::update_ime_position`]
+    /// push: mobile platforms ask for the focused element's geometry when they
+    /// need it (e.g. to frame system text-interaction UI overlaid on the focused
+    /// element).
+    fn element_bounds(&mut self, _window: &mut Window, _cx: &mut App) -> Option<Bounds<Pixels>> {
+        None
+    }
+
+    /// Scrolls only this editor's content, without changing the selection or scrolling ancestors.
+    /// The delta is content motion in source logical pixels: positive values move content right/down.
+    /// Returns whether the viewport moved. Layout and hit testing must reflect the new offset
+    /// after the next frame. Editors without scrolling support return false.
+    /// An explicit scroll, including a zero delta, cancels pending automatic selection reveal.
+    fn scroll_text_input(
+        &mut self,
+        _delta: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> bool {
+        false
+    }
+
+    /// Get the length of the document in UTF-16 characters, if known.
+    fn text_length_utf16(&mut self, _window: &mut Window, _cx: &mut App) -> Option<usize> {
+        None
+    }
+
+    /// Allows a given input context to opt into getting raw key repeats instead of
+    /// sending these to the platform.
+    /// TODO: Ideally we should be able to set ApplePressAndHoldEnabled in NSUserDefaults
+    /// (which is how iTerm does it) but it doesn't seem to work for me.
+    #[allow(dead_code)]
+    fn apple_press_and_hold_enabled(&mut self) -> bool {
+        true
+    }
+
+    /// Returns whether this handler is accepting text input to be inserted.
+    fn accepts_text_input(&mut self, _window: &mut Window, _cx: &mut App) -> bool {
+        true
+    }
+
+    /// Describes the editor to platform input methods. This does not validate inserted text.
+    /// Backends may use it to select keyboard layout, action keys, and privacy settings.
+    fn text_input_mode(&mut self, _window: &mut Window, _cx: &mut App) -> crate::TextInputMode {
+        crate::TextInputMode::default()
+    }
+
+    /// Hints which characters should be readily available on the software keyboard.
+    /// This does not validate text or change the editor's newline and password behavior.
+    fn text_input_purpose(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> crate::TextInputPurpose {
+        crate::TextInputPurpose::default()
+    }
+
+    /// Returns whether printable keys should be routed to the IME before keybinding
+    /// matching when a non-ASCII input source (e.g. Japanese, Korean, Chinese IME)
+    /// is active. This prevents multi-stroke keybindings like `jj` from intercepting
+    /// keys that the IME should compose.
+    ///
+    /// Defaults to `false`. The editor overrides this based on whether it expects
+    /// character input (e.g. Vim insert mode returns `true`, normal mode returns `false`).
+    /// The terminal keeps the default `false` so that raw keys reach the terminal process.
+    fn prefers_ime_for_printable_keys(&mut self, _window: &mut Window, _cx: &mut App) -> bool {
+        false
+    }
+}
+
+/// Controls animation throttling for a window that does not have keyboard focus.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AnimationFramePolicy {
+    /// Limit unfocused animations to approximately 30 FPS to save energy.
+    #[default]
+    Default,
+    /// Follow platform display callbacks even without keyboard focus.
+    ///
+    /// This does not schedule frames, make hidden windows draw, or bypass thermal limits.
+    FollowDisplay,
+}
+
+/// The variables that can be configured when creating a new window
+#[derive(Debug)]
+pub struct WindowOptions {
+    /// Specifies the state and bounds of the window in screen coordinates.
+    /// - `None`: Inherit the bounds.
+    /// - `Some(WindowBounds)`: Open a window with corresponding state and its restore size.
+    pub window_bounds: Option<WindowBounds>,
+
+    /// The titlebar configuration of the window
+    pub titlebar: Option<TitlebarOptions>,
+
+    /// Whether the window should be focused when created
+    pub focus: bool,
+
+    /// Whether the window should be shown when created
+    pub show: bool,
+
+    /// How animations are throttled when this window does not have keyboard focus.
+    pub animation_frame_policy: AnimationFramePolicy,
+
+    /// The kind of window to create
+    pub kind: WindowKind,
+
+    /// Whether the window can be moved by the user. When `false`, the user cannot drag
+    /// the window (on macOS this sets `NSWindow.isMovable`, which also disables the
+    /// Window-menu tiling items); programmatic moves are still allowed.
+    pub is_movable: bool,
+
+    /// Whether the application owns dragging of the (custom) titlebar, rather than
+    /// AppKit. Only has an effect on macOS.
+    ///
+    /// Set this to `true` for windows that draw their own titlebar and move the window
+    /// themselves via [`Window::start_window_move`]. It marks the whole content view as
+    /// app-owned titlebar content, so AppKit neither drags the window from the titlebar
+    /// nor delays titlebar clicks while disambiguating double-clicks (a delay first
+    /// observed on macOS 27). It is independent of `is_movable`, so such windows stay
+    /// user-movable (via their own drag) and keep the Window-menu tiling items enabled.
+    ///
+    /// Leave this `false` for windows that rely on AppKit's native titlebar dragging.
+    pub app_owns_titlebar_drag: bool,
+
+    /// Whether the window should be resizable by the user
+    pub is_resizable: bool,
+
+    /// Whether the window should be minimized by the user
+    pub is_minimizable: bool,
+
+    /// The display to create the window on, if this is None,
+    /// the window will be created on the main display
+    pub display_id: Option<DisplayId>,
+
+    /// The appearance of the window background.
+    pub window_background: WindowBackgroundAppearance,
+
+    /// Application identifier of the window. Can by used by desktop environments to group applications together.
+    pub app_id: Option<String>,
+
+    /// Window minimum size
+    pub window_min_size: Option<Size<Pixels>>,
+
+    /// Whether to use client or server side decorations. Wayland only
+    /// Note that this may be ignored.
+    pub window_decorations: Option<WindowDecorations>,
+
+    /// Icon image for Windows. Other platforms ignore this option.
+    pub icon: Option<Arc<image::RgbaImage>>,
+
+    /// Tab group name, allows opening the window as a native tab on macOS 10.12+. Windows with the same tabbing identifier will be grouped together.
+    pub tabbing_identifier: Option<String>,
+}
+
+/// The variables that can be configured when creating a new window
+#[derive(Debug)]
+#[cfg_attr(
+    all(
+        any(target_os = "linux", target_os = "freebsd"),
+        not(feature = "wayland")
+    ),
+    allow(dead_code)
+)]
+#[allow(missing_docs)]
+pub struct WindowParams {
+    pub bounds: Bounds<Pixels>,
+
+    /// The titlebar configuration of the window
+    #[cfg_attr(feature = "wayland", allow(dead_code))]
+    pub titlebar: Option<TitlebarOptions>,
+
+    /// The kind of window to create
+    #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
+    pub kind: WindowKind,
+
+    /// Whether the window should be movable by the user
+    #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
+    pub is_movable: bool,
+
+    /// Whether the application owns dragging of the (custom) titlebar (macOS only)
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "freebsd", target_os = "windows"),
+        allow(dead_code)
+    )]
+    pub app_owns_titlebar_drag: bool,
+
+    /// Whether the window should be resizable by the user
+    #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
+    pub is_resizable: bool,
+
+    /// Whether the window should be minimized by the user
+    #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
+    pub is_minimizable: bool,
+
+    #[cfg_attr(
+        any(target_os = "linux", target_os = "freebsd", target_os = "windows"),
+        allow(dead_code)
+    )]
+    pub focus: bool,
+
+    #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
+    pub show: bool,
+
+    /// An image to set as the window icon on Windows.
+    #[cfg_attr(feature = "wayland", allow(dead_code))]
+    pub icon: Option<Arc<image::RgbaImage>>,
+
+    #[cfg_attr(feature = "wayland", allow(dead_code))]
+    pub display_id: Option<DisplayId>,
+
+    #[cfg_attr(feature = "wayland", allow(dead_code))]
+    pub app_id: Option<String>,
+
+    pub window_min_size: Option<Size<Pixels>>,
+
+    #[cfg(target_os = "macos")]
+    pub tabbing_identifier: Option<String>,
+}
+
+/// Represents the status of how a window should be opened.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub enum WindowBounds {
+    /// Indicates that the window should open in a windowed state with the given bounds.
+    Windowed(Bounds<Pixels>),
+    /// Indicates that the window should open in a maximized state.
+    /// The bounds provided here represent the restore size of the window.
+    Maximized(Bounds<Pixels>),
+    /// Indicates that the window should open in fullscreen mode.
+    /// The bounds provided here represent the restore size of the window.
+    Fullscreen(Bounds<Pixels>),
+}
+
+impl Default for WindowBounds {
+    fn default() -> Self {
+        WindowBounds::Windowed(Bounds::default())
+    }
+}
+
+impl WindowBounds {
+    /// Retrieve the inner bounds
+    pub fn get_bounds(&self) -> Bounds<Pixels> {
+        match self {
+            WindowBounds::Windowed(bounds) => *bounds,
+            WindowBounds::Maximized(bounds) => *bounds,
+            WindowBounds::Fullscreen(bounds) => *bounds,
+        }
+    }
+
+    /// Creates a new window bounds that centers the window on the screen.
+    pub fn centered(size: Size<Pixels>, cx: &App) -> Self {
+        WindowBounds::Windowed(Bounds::centered(None, size, cx))
+    }
+}
+
+impl Default for WindowOptions {
+    fn default() -> Self {
+        Self {
+            window_bounds: None,
+            titlebar: Some(TitlebarOptions {
+                title: Default::default(),
+                appears_transparent: Default::default(),
+                traffic_light_position: Default::default(),
+            }),
+            focus: true,
+            show: true,
+            animation_frame_policy: AnimationFramePolicy::Default,
+            kind: WindowKind::Normal,
+            is_movable: true,
+            app_owns_titlebar_drag: false,
+            is_resizable: true,
+            is_minimizable: true,
+            display_id: None,
+            window_background: WindowBackgroundAppearance::default(),
+            icon: None,
+            app_id: None,
+            window_min_size: None,
+            window_decorations: None,
+            tabbing_identifier: None,
+        }
+    }
+}
+
+/// The options that can be configured for a window's titlebar
+#[derive(Debug, Default)]
+pub struct TitlebarOptions {
+    /// The initial title of the window
+    pub title: Option<SharedString>,
+
+    /// Should the default system titlebar be hidden to allow for a custom-drawn titlebar? (macOS and Windows only)
+    /// Refer to [`WindowOptions::window_decorations`] on Linux
+    pub appears_transparent: bool,
+
+    /// The position of the macOS traffic light buttons
+    pub traffic_light_position: Option<Point<Pixels>>,
+}
+
+/// Events from the compositor's session lock controller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionLockEvent {
+    /// Output inventory changed. Reconcile lock windows against `App::displays()`.
+    OutputsChanged,
+    /// A protected frame has been presented on every output.
+    Locked,
+    /// The compositor rejected or retired the lock. Destroy its windows.
+    Finished,
+}
+
+/// An explicit session lock. Authentication is the client's responsibility.
+/// Closing windows or dropping this handle never unlocks the session.
+pub trait SessionLock: 'static {
+    /// Requests unlock after authentication. Fails before `Locked` or after retirement.
+    /// Success means the request was queued, not that the compositor processed it.
+    fn unlock(&self) -> Result<()>;
+}
+
+/// The kind of window to create
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowKind {
+    /// A normal application window
+    Normal,
+
+    /// A window that appears above all other windows, usually used for alerts or popups
+    /// use sparingly!
+    PopUp,
+
+    /// A parent-anchored, platform-native popup window for menus, comboboxes, context menus and
+    /// tooltips. Unlike [`WindowKind::PopUp`], it is positioned relative to a parent window.
+    ///
+    /// The popup's size comes from [`WindowOptions::window_bounds`], whose origin is ignored.
+    /// See [`popup::PopupOptions`] for the placement options. Platforms without a native
+    /// implementation reject it with [`popup::PopupNotSupportedError`].
+    AnchoredPopup(popup::PopupOptions),
+
+    /// A floating window that appears on top of its parent window
+    Floating,
+
+    /// A Wayland LayerShell window, used to draw overlays or backgrounds for applications such as
+    /// docks, notifications or wallpapers.
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    LayerShell(layer_shell::LayerShellOptions),
+
+    /// A standard ext-session-lock-v1 surface for the current lock request.
+    /// Requires an explicit output, at most one surface per output. The compositor
+    /// determines its exact size. Unmapping is rejected; close the window instead.
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    SessionLock,
+
+    /// A window that appears on top of its parent window and blocks interaction with it
+    /// until the modal window is closed
+    Dialog,
+}
+
+/// The appearance of the window, as defined by the operating system.
+///
+/// On macOS, this corresponds to named [`NSAppearance`](https://developer.apple.com/documentation/appkit/nsappearance)
+/// values.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum WindowAppearance {
+    /// A light appearance.
+    ///
+    /// On macOS, this corresponds to the `aqua` appearance.
+    #[default]
+    Light,
+
+    /// A light appearance with vibrant colors.
+    ///
+    /// On macOS, this corresponds to the `NSAppearanceNameVibrantLight` appearance.
+    VibrantLight,
+
+    /// A dark appearance.
+    ///
+    /// On macOS, this corresponds to the `darkAqua` appearance.
+    Dark,
+
+    /// A dark appearance with vibrant colors.
+    ///
+    /// On macOS, this corresponds to the `NSAppearanceNameVibrantDark` appearance.
+    VibrantDark,
+}
+
+/// The appearance of the background of the window itself, when there is
+/// no content or the content is transparent.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub enum WindowBackgroundAppearance {
+    /// Opaque.
+    ///
+    /// This lets the window manager know that content behind this
+    /// window does not need to be drawn.
+    ///
+    /// Actual color depends on the system and themes should define a fully
+    /// opaque background color instead.
+    #[default]
+    Opaque,
+    /// Plain alpha transparency.
+    Transparent,
+    /// Transparency, but the contents behind the window are blurred.
+    ///
+    /// Not always supported.
+    Blurred,
+    /// The Mica backdrop material, supported on Windows 11.
+    MicaBackdrop,
+    /// The Mica Alt backdrop material, supported on Windows 11.
+    MicaAltBackdrop,
+}
+
+/// The text rendering mode to use for drawing glyphs.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum TextRenderingMode {
+    /// Use the platform's default text rendering mode.
+    #[default]
+    PlatformDefault,
+    /// Use subpixel (ClearType-style) text rendering.
+    Subpixel,
+    /// Use grayscale text rendering.
+    Grayscale,
+}
+
+/// The options that can be configured for a file dialog prompt
+#[derive(Clone, Debug)]
+pub struct PathPromptOptions {
+    /// Should the prompt allow files to be selected?
+    pub files: bool,
+    /// Should the prompt allow directories to be selected?
+    pub directories: bool,
+    /// Should the prompt allow multiple files to be selected?
+    pub multiple: bool,
+    /// The prompt to show to a user when selecting a path
+    pub prompt: Option<SharedString>,
+}
+
+/// What kind of prompt styling to show
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum PromptLevel {
+    /// A prompt that is shown when the user should be notified of something
+    Info,
+
+    /// A prompt that is shown when the user needs to be warned of a potential problem
+    Warning,
+
+    /// A prompt that is shown when a critical problem has occurred
+    Critical,
+}
+
+/// Prompt Button
+#[derive(Clone, Debug, PartialEq)]
+pub enum PromptButton {
+    /// Ok button
+    Ok(SharedString),
+    /// Cancel button
+    Cancel(SharedString),
+    /// Other button
+    Other(SharedString),
+}
+
+impl PromptButton {
+    /// Create a button with label
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        PromptButton::Other(label.into())
+    }
+
+    /// Create an Ok button
+    pub fn ok(label: impl Into<SharedString>) -> Self {
+        PromptButton::Ok(label.into())
+    }
+
+    /// Create a Cancel button
+    pub fn cancel(label: impl Into<SharedString>) -> Self {
+        PromptButton::Cancel(label.into())
+    }
+
+    /// Returns true if this button is a cancel button.
+    #[allow(dead_code)]
+    pub fn is_cancel(&self) -> bool {
+        matches!(self, PromptButton::Cancel(_))
+    }
+
+    /// Returns the label of the button
+    pub fn label(&self) -> &SharedString {
+        match self {
+            PromptButton::Ok(label) => label,
+            PromptButton::Cancel(label) => label,
+            PromptButton::Other(label) => label,
+        }
+    }
+}
+
+impl From<&str> for PromptButton {
+    fn from(value: &str) -> Self {
+        match value.to_lowercase().as_str() {
+            "ok" => PromptButton::Ok("OK".into()),
+            "cancel" => PromptButton::Cancel("Cancel".into()),
+            _ => PromptButton::Other(SharedString::from(value.to_owned())),
+        }
+    }
+}
+
+/// The style of the cursor (pointer)
+#[derive(Copy, Clone, Default, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum CursorStyle {
+    /// The default cursor
+    #[default]
+    Arrow,
+
+    /// A text input cursor
+    /// corresponds to the CSS cursor value `text`
+    IBeam,
+
+    /// A crosshair cursor
+    /// corresponds to the CSS cursor value `crosshair`
+    Crosshair,
+
+    /// A closed hand cursor
+    /// corresponds to the CSS cursor value `grabbing`
+    ClosedHand,
+
+    /// An open hand cursor
+    /// corresponds to the CSS cursor value `grab`
+    OpenHand,
+
+    /// A pointing hand cursor
+    /// corresponds to the CSS cursor value `pointer`
+    PointingHand,
+
+    /// A resize left cursor
+    /// corresponds to the CSS cursor value `w-resize`
+    ResizeLeft,
+
+    /// A resize right cursor
+    /// corresponds to the CSS cursor value `e-resize`
+    ResizeRight,
+
+    /// A resize cursor to the left and right
+    /// corresponds to the CSS cursor value `ew-resize`
+    ResizeLeftRight,
+
+    /// A resize up cursor
+    /// corresponds to the CSS cursor value `n-resize`
+    ResizeUp,
+
+    /// A resize down cursor
+    /// corresponds to the CSS cursor value `s-resize`
+    ResizeDown,
+
+    /// A resize cursor directing up and down
+    /// corresponds to the CSS cursor value `ns-resize`
+    ResizeUpDown,
+
+    /// A resize cursor directing up-left and down-right
+    /// corresponds to the CSS cursor value `nesw-resize`
+    ResizeUpLeftDownRight,
+
+    /// A resize cursor directing up-right and down-left
+    /// corresponds to the CSS cursor value `nwse-resize`
+    ResizeUpRightDownLeft,
+
+    /// A cursor indicating that the item/column can be resized horizontally.
+    /// corresponds to the CSS cursor value `col-resize`
+    ResizeColumn,
+
+    /// A cursor indicating that the item/row can be resized vertically.
+    /// corresponds to the CSS cursor value `row-resize`
+    ResizeRow,
+
+    /// A text input cursor for vertical layout
+    /// corresponds to the CSS cursor value `vertical-text`
+    IBeamCursorForVerticalLayout,
+
+    /// A cursor indicating that the operation is not allowed
+    /// corresponds to the CSS cursor value `not-allowed`
+    OperationNotAllowed,
+
+    /// A cursor indicating that the operation will result in a link
+    /// corresponds to the CSS cursor value `alias`
+    DragLink,
+
+    /// A cursor indicating that the operation will result in a copy
+    /// corresponds to the CSS cursor value `copy`
+    DragCopy,
+
+    /// A cursor indicating that the operation will result in a context menu
+    /// corresponds to the CSS cursor value `context-menu`
+    ContextualMenu,
+}
+
+/// A clipboard item that should be copied to the clipboard
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClipboardItem {
+    /// The entries in this clipboard item.
+    pub entries: Vec<ClipboardEntry>,
+}
+
+/// Text, image, or file clipboard data.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ClipboardEntry {
+    /// A string entry
+    String(ClipboardString),
+    /// An image entry
+    Image(Image),
+    /// A file entry
+    ExternalPaths(crate::ExternalPaths),
+    /// Local files with copy or cut intent.
+    Files(crate::ClipboardFiles),
+}
+
+impl ClipboardItem {
+    /// Create a new ClipboardItem::String with no associated metadata
+    pub fn new_string(text: String) -> Self {
+        Self {
+            entries: vec![ClipboardEntry::String(ClipboardString::new(text))],
+        }
+    }
+
+    /// Create a new ClipboardItem::String with the given text and associated metadata
+    pub fn new_string_with_metadata(text: String, metadata: String) -> Self {
+        Self {
+            entries: vec![ClipboardEntry::String(ClipboardString {
+                text,
+                metadata: Some(metadata),
+            })],
+        }
+    }
+
+    /// Create a new ClipboardItem::String with the given text and associated metadata
+    pub fn new_string_with_json_metadata<T: Serialize>(text: String, metadata: T) -> Self {
+        Self {
+            entries: vec![ClipboardEntry::String(
+                ClipboardString::new(text).with_json_metadata(metadata),
+            )],
+        }
+    }
+
+    /// Create a new ClipboardItem::Image with the given image with no associated metadata
+    pub fn new_image(image: &Image) -> Self {
+        Self {
+            entries: vec![ClipboardEntry::Image(image.clone())],
+        }
+    }
+
+    /// Concatenates together all the ClipboardString entries in the item.
+    /// If the result is empty, returns file paths separated by newlines for text consumers.
+    /// Use `files()` to retain exact path bytes and the paste operation.
+    pub fn text(&self) -> Option<String> {
+        let mut answer = String::new();
+
+        for entry in self.entries.iter() {
+            if let ClipboardEntry::String(ClipboardString { text, metadata: _ }) = entry {
+                answer.push_str(text);
+            }
+        }
+
+        if answer.is_empty() {
+            for entry in self.entries.iter() {
+                let paths = match entry {
+                    ClipboardEntry::ExternalPaths(paths) => paths.paths(),
+                    ClipboardEntry::Files(files) => files.paths(),
+                    _ => continue,
+                };
+                for path in paths {
+                    use std::fmt::Write as _;
+                    if !answer.is_empty() {
+                        answer.push('\n');
+                    }
+                    _ = write!(answer, "{}", path.display());
+                }
+            }
+        }
+
+        if !answer.is_empty() {
+            Some(answer)
+        } else {
+            None
+        }
+    }
+
+    /// If this item is one ClipboardEntry::String, returns its metadata.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn metadata(&self) -> Option<&String> {
+        match self.entries().first() {
+            Some(ClipboardEntry::String(clipboard_string)) if self.entries.len() == 1 => {
+                clipboard_string.metadata.as_ref()
+            }
+            _ => None,
+        }
+    }
+
+    /// Get the item's entries
+    pub fn entries(&self) -> &[ClipboardEntry] {
+        &self.entries
+    }
+
+    /// Get owned versions of the item's entries
+    pub fn into_entries(self) -> impl Iterator<Item = ClipboardEntry> {
+        self.entries.into_iter()
+    }
+}
+
+impl From<ClipboardString> for ClipboardEntry {
+    fn from(value: ClipboardString) -> Self {
+        Self::String(value)
+    }
+}
+
+impl From<String> for ClipboardEntry {
+    fn from(value: String) -> Self {
+        Self::from(ClipboardString::from(value))
+    }
+}
+
+impl From<Image> for ClipboardEntry {
+    fn from(value: Image) -> Self {
+        Self::Image(value)
+    }
+}
+
+impl From<ClipboardEntry> for ClipboardItem {
+    fn from(value: ClipboardEntry) -> Self {
+        Self {
+            entries: vec![value],
+        }
+    }
+}
+
+impl From<String> for ClipboardItem {
+    fn from(value: String) -> Self {
+        Self::from(ClipboardEntry::from(value))
+    }
+}
+
+impl From<Image> for ClipboardItem {
+    fn from(value: Image) -> Self {
+        Self::from(ClipboardEntry::from(value))
+    }
+}
+
+/// One of the editor's supported image formats (e.g. PNG, JPEG) - used when dealing with images in the clipboard
+#[derive(Clone, Copy, Debug, Eq, PartialEq, EnumIter, Hash)]
+pub enum ImageFormat {
+    // Sorted from most to least likely to be pasted into an editor,
+    // which matters when we iterate through them trying to see if
+    // clipboard content matches them.
+    /// .png
+    Png,
+    /// .jpeg or .jpg
+    Jpeg,
+    /// .webp
+    Webp,
+    /// .gif
+    Gif,
+    /// .svg
+    Svg,
+    /// .bmp
+    Bmp,
+    /// .tif or .tiff
+    Tiff,
+    /// .ico
+    Ico,
+    /// Netpbm image formats (.pbm, .ppm, .pgm).
+    Pnm,
+}
+
+impl ImageFormat {
+    /// Returns the mime type for the ImageFormat
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            ImageFormat::Png => "image/png",
+            ImageFormat::Jpeg => "image/jpeg",
+            ImageFormat::Webp => "image/webp",
+            ImageFormat::Gif => "image/gif",
+            ImageFormat::Svg => "image/svg+xml",
+            ImageFormat::Bmp => "image/bmp",
+            ImageFormat::Tiff => "image/tiff",
+            ImageFormat::Ico => "image/ico",
+            ImageFormat::Pnm => "image/x-portable-anymap",
+        }
+    }
+
+    /// Returns the ImageFormat for the given mime type, including known aliases.
+    pub fn from_mime_type(mime_type: &str) -> Option<Self> {
+        use strum::IntoEnumIterator;
+        Self::iter()
+            .find(|format| format.mime_type() == mime_type)
+            .or_else(|| Self::from_mime_type_alias(mime_type))
+    }
+
+    /// Non-canonical mime types that some producers use in the wild.
+    /// Unlike `mime_type()` which returns the single canonical form,
+    /// these are legacy or shortened variants we still need to recognize.
+    fn from_mime_type_alias(mime_type: &str) -> Option<Self> {
+        match mime_type {
+            "image/jpg" => Some(Self::Jpeg),
+            "image/tif" => Some(Self::Tiff),
+            _ => None,
+        }
+    }
+}
+
+/// An image, with a format and certain bytes
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    /// The image format the bytes represent (e.g. PNG)
+    pub format: ImageFormat,
+    /// The raw image bytes
+    pub bytes: Vec<u8>,
+    /// The unique ID for the image
+    pub id: u64,
+}
+
+impl Hash for Image {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.id);
+    }
+}
+
+impl Image {
+    /// An empty image containing no data
+    pub fn empty() -> Self {
+        Self::from_bytes(ImageFormat::Png, Vec::new())
+    }
+
+    /// Create an image from a format and bytes
+    pub fn from_bytes(format: ImageFormat, bytes: Vec<u8>) -> Self {
+        Self {
+            id: hash(&bytes),
+            format,
+            bytes,
+        }
+    }
+
+    /// Get this image's ID
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Use the GPUI `use_asset` API to make this image renderable
+    pub fn use_render_image(
+        self: Arc<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Arc<RenderImage>> {
+        ImageSource::Image(self)
+            .use_data(None, window, cx)
+            .and_then(|result| result.ok())
+    }
+
+    /// Use the GPUI `get_asset` API to make this image renderable
+    pub fn get_render_image(
+        self: Arc<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Arc<RenderImage>> {
+        ImageSource::Image(self)
+            .get_data(None, window, cx)
+            .and_then(|result| result.ok())
+    }
+
+    /// Use the GPUI `remove_asset` API to drop this image, if possible.
+    pub fn remove_asset(self: Arc<Self>, cx: &mut App) {
+        ImageSource::Image(self).remove_asset(cx);
+    }
+
+    /// Decodes an image using the default [`crate::ImageLoadLimits`].
+    pub fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>> {
+        self.to_image_data_with_limits(svg_renderer, crate::ImageLoadLimits::default())
+            .map_err(Into::into)
+    }
+
+    /// Decodes an image using explicit resource limits.
+    pub fn to_image_data_with_limits(
+        &self,
+        svg_renderer: SvgRenderer,
+        limits: crate::ImageLoadLimits,
+    ) -> Result<Arc<RenderImage>, crate::ImageCacheError> {
+        let format = match self.format {
+            ImageFormat::Gif => Some(image::ImageFormat::Gif),
+            ImageFormat::Png => Some(image::ImageFormat::Png),
+            ImageFormat::Jpeg => Some(image::ImageFormat::Jpeg),
+            ImageFormat::Webp => Some(image::ImageFormat::WebP),
+            ImageFormat::Bmp => Some(image::ImageFormat::Bmp),
+            ImageFormat::Tiff => Some(image::ImageFormat::Tiff),
+            ImageFormat::Ico => Some(image::ImageFormat::Ico),
+            ImageFormat::Pnm => Some(image::ImageFormat::Pnm),
+            ImageFormat::Svg => None,
+        };
+        crate::image_loading::decode_image(&self.bytes, format, &svg_renderer, limits)
+    }
+
+    /// Get the format of the clipboard image
+    pub fn format(&self) -> ImageFormat {
+        self.format
+    }
+
+    /// Get the raw bytes of the clipboard image
+    pub fn bytes(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+}
+
+/// A clipboard item that should be copied to the clipboard
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClipboardString {
+    /// The text content.
+    pub text: String,
+    /// Optional metadata associated with this clipboard string.
+    pub metadata: Option<String>,
+}
+
+impl ClipboardString {
+    /// Create a new clipboard string with the given text
+    pub fn new(text: String) -> Self {
+        Self {
+            text,
+            metadata: None,
+        }
+    }
+
+    /// Return a new clipboard item with the metadata replaced by the given metadata,
+    /// after serializing it as JSON.
+    pub fn with_json_metadata<T: Serialize>(mut self, metadata: T) -> Self {
+        self.metadata = Some(serde_json::to_string(&metadata).unwrap());
+        self
+    }
+
+    /// Get the text of the clipboard string
+    pub fn text(&self) -> &String {
+        &self.text
+    }
+
+    /// Get the owned text of the clipboard string
+    pub fn into_text(self) -> String {
+        self.text
+    }
+
+    /// Get the metadata of the clipboard string, formatted as JSON
+    pub fn metadata_json<T>(&self) -> Option<T>
+    where
+        T: for<'a> Deserialize<'a>,
+    {
+        self.metadata
+            .as_ref()
+            .and_then(|m| serde_json::from_str(m).ok())
+    }
+
+    #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
+    /// Compute a hash of the given text for clipboard change detection.
+    pub fn text_hash(text: &str) -> u64 {
+        let mut hasher = SeaHasher::new();
+        text.hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+impl From<String> for ClipboardString {
+    fn from(value: String) -> Self {
+        Self {
+            text: value,
+            metadata: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn test_svg_image_to_image_data_converts_to_bgra() {
+        let image = Image::from_bytes(
+            ImageFormat::Svg,
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">
+<rect width="1" height="1" fill="#38BDF8"/>
+</svg>"##
+                .to_vec(),
+        );
+
+        let render_image = image.to_image_data(SvgRenderer::new(Arc::new(()))).unwrap();
+        let bytes = render_image.as_bytes(0).unwrap();
+
+        for pixel in bytes.chunks_exact(4) {
+            assert_eq!(pixel, &[0xF8, 0xBD, 0x38, 0xFF]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod inset_tests {
+    #[test]
+    fn insets_account_for_overlapping_occlusion_and_host_avoidance() {
+        let mut insets = super::WindowInsets {
+            safe_area: crate::Edges {
+                top: crate::px(24.),
+                bottom: crate::px(20.),
+                ..Default::default()
+            },
+            ime: crate::Edges {
+                bottom: crate::px(300.),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(insets.effective().bottom, crate::px(300.));
+        insets.consumed = crate::Edges {
+            top: crate::px(40.),
+            bottom: crate::px(20.),
+            ..Default::default()
+        };
+        assert_eq!(insets.effective().top, crate::px(0.));
+        assert_eq!(insets.effective().bottom, crate::px(280.));
+        insets.consumed.bottom = crate::px(300.);
+        assert_eq!(insets.effective(), crate::Edges::default());
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[cfg(feature = "wayland")]
+    #[test]
+    fn compositor_selection_uses_wayland_environment() {
+        const EXPECTED: &str = "GPUI_TEST_EXPECTED_COMPOSITOR";
+        if let Ok(expected) = std::env::var(EXPECTED) {
+            assert_eq!(guess_compositor(), expected);
+            return;
+        }
+
+        for (display, socket, headless, expected) in [
+            (None, Some("17"), None, "Wayland"),
+            (Some("wayland-test"), None, None, "Wayland"),
+            (None, None, None, "Headless"),
+            (Some(""), Some(""), None, "Headless"),
+            (Some("wayland-test"), Some("17"), Some(""), "Headless"),
+        ] {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "platform::tests::compositor_selection_uses_wayland_environment",
+                    "--nocapture",
+                ])
+                .env(EXPECTED, expected);
+            for (name, value) in [
+                ("WAYLAND_DISPLAY", display),
+                ("WAYLAND_SOCKET", socket),
+                ("ZED_HEADLESS", headless),
+            ] {
+                if let Some(value) = value {
+                    command.env(name, value);
+                } else {
+                    command.env_remove(name);
+                }
+            }
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "display={display:?}, socket={socket:?}, headless={headless:?}:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
+    }
+
+    #[test]
+    fn test_window_button_layout_parse_standard() {
+        let layout = WindowButtonLayout::parse("close,minimize:maximize").unwrap();
+        assert_eq!(
+            layout.left,
+            [
+                Some(WindowButton::Close),
+                Some(WindowButton::Minimize),
+                None
+            ]
+        );
+        assert_eq!(layout.right, [Some(WindowButton::Maximize), None, None]);
+    }
+
+    #[test]
+    fn test_window_button_layout_parse_right_only() {
+        let layout = WindowButtonLayout::parse("minimize,maximize,close").unwrap();
+        assert_eq!(layout.left, [None, None, None]);
+        assert_eq!(
+            layout.right,
+            [
+                Some(WindowButton::Minimize),
+                Some(WindowButton::Maximize),
+                Some(WindowButton::Close)
+            ]
+        );
+    }
+
+    #[test]
+    fn test_window_button_layout_parse_left_only() {
+        let layout = WindowButtonLayout::parse("close,minimize,maximize:").unwrap();
+        assert_eq!(
+            layout.left,
+            [
+                Some(WindowButton::Close),
+                Some(WindowButton::Minimize),
+                Some(WindowButton::Maximize)
+            ]
+        );
+        assert_eq!(layout.right, [None, None, None]);
+    }
+
+    #[test]
+    fn test_window_button_layout_parse_with_whitespace() {
+        let layout = WindowButtonLayout::parse(" close , minimize : maximize ").unwrap();
+        assert_eq!(
+            layout.left,
+            [
+                Some(WindowButton::Close),
+                Some(WindowButton::Minimize),
+                None
+            ]
+        );
+        assert_eq!(layout.right, [Some(WindowButton::Maximize), None, None]);
+    }
+
+    #[test]
+    fn test_window_button_layout_parse_empty() {
+        let layout = WindowButtonLayout::parse("").unwrap();
+        assert_eq!(layout.left, [None, None, None]);
+        assert_eq!(layout.right, [None, None, None]);
+    }
+
+    #[test]
+    fn test_window_button_layout_parse_intentionally_empty() {
+        let layout = WindowButtonLayout::parse(":").unwrap();
+        assert_eq!(layout.left, [None, None, None]);
+        assert_eq!(layout.right, [None, None, None]);
+    }
+
+    #[test]
+    fn test_window_button_layout_parse_invalid_buttons() {
+        let layout = WindowButtonLayout::parse("close,invalid,minimize:maximize,foo").unwrap();
+        assert_eq!(
+            layout.left,
+            [
+                Some(WindowButton::Close),
+                Some(WindowButton::Minimize),
+                None
+            ]
+        );
+        assert_eq!(layout.right, [Some(WindowButton::Maximize), None, None]);
+    }
+
+    #[test]
+    fn test_window_button_layout_parse_deduplicates_same_side_buttons() {
+        let layout = WindowButtonLayout::parse("close,close,minimize").unwrap();
+        assert_eq!(
+            layout.right,
+            [
+                Some(WindowButton::Close),
+                Some(WindowButton::Minimize),
+                None
+            ]
+        );
+        assert_eq!(layout.format(), ":close,minimize");
+    }
+
+    #[test]
+    fn test_window_button_layout_parse_deduplicates_buttons_across_sides() {
+        let layout = WindowButtonLayout::parse("close:maximize,close,minimize").unwrap();
+        assert_eq!(layout.left, [Some(WindowButton::Close), None, None]);
+        assert_eq!(
+            layout.right,
+            [
+                Some(WindowButton::Maximize),
+                Some(WindowButton::Minimize),
+                None
+            ]
+        );
+
+        let button_ids: Vec<_> = layout
+            .left
+            .iter()
+            .chain(layout.right.iter())
+            .flatten()
+            .map(WindowButton::id)
+            .collect();
+        let unique_button_ids = button_ids.iter().copied().collect::<HashSet<_>>();
+        assert_eq!(unique_button_ids.len(), button_ids.len());
+        assert_eq!(layout.format(), "close:maximize,minimize");
+    }
+
+    #[test]
+    fn test_window_button_layout_parse_gnome_style() {
+        let layout = WindowButtonLayout::parse("close").unwrap();
+        assert_eq!(layout.left, [None, None, None]);
+        assert_eq!(layout.right, [Some(WindowButton::Close), None, None]);
+    }
+
+    #[test]
+    fn test_window_button_layout_parse_elementary_style() {
+        let layout = WindowButtonLayout::parse("close:maximize").unwrap();
+        assert_eq!(layout.left, [Some(WindowButton::Close), None, None]);
+        assert_eq!(layout.right, [Some(WindowButton::Maximize), None, None]);
+    }
+
+    #[test]
+    fn test_window_button_layout_round_trip() {
+        let cases = [
+            "close:minimize,maximize",
+            "minimize,maximize,close:",
+            ":close",
+            "close:",
+            "close:maximize",
+            ":",
+        ];
+
+        for case in cases {
+            let layout = WindowButtonLayout::parse(case).unwrap();
+            assert_eq!(layout.format(), case, "Round-trip failed for: {}", case);
+        }
+    }
+
+    #[test]
+    fn test_window_button_layout_linux_default() {
+        let layout = WindowButtonLayout::linux_default();
+        assert_eq!(layout.left, [None, None, None]);
+        assert_eq!(
+            layout.right,
+            [
+                Some(WindowButton::Minimize),
+                Some(WindowButton::Maximize),
+                Some(WindowButton::Close)
+            ]
+        );
+
+        let round_tripped = WindowButtonLayout::parse(&layout.format()).unwrap();
+        assert_eq!(round_tripped, layout);
+    }
+
+    #[test]
+    fn test_window_button_layout_parse_all_invalid() {
+        assert!(WindowButtonLayout::parse("asdfghjkl").is_err());
+    }
+}

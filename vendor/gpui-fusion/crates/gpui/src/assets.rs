@@ -1,0 +1,179 @@
+use crate::{DevicePixels, Pixels, Result, SharedString, Size, size};
+use smallvec::SmallVec;
+
+use image::{Delay, Frame};
+use std::{
+    borrow::Cow,
+    fmt,
+    hash::Hash,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    },
+};
+
+/// A source of assets for this app to use.
+pub trait AssetSource: 'static + Send + Sync {
+    /// Load the given asset from the source path.
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>>;
+
+    /// List the assets at the given path.
+    fn list(&self, path: &str) -> Result<Vec<SharedString>>;
+}
+
+impl AssetSource for () {
+    fn load(&self, _path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        Ok(None)
+    }
+
+    fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
+        Ok(vec![])
+    }
+}
+
+/// A unique identifier for the image cache
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct ImageId(pub usize);
+
+impl ImageId {
+    pub(crate) fn allocate() -> Self {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        Self(NEXT_ID.fetch_add(1, SeqCst))
+    }
+}
+
+#[derive(PartialEq, Eq, Hash, Clone)]
+#[expect(missing_docs)]
+pub struct RenderImageParams {
+    pub image_id: ImageId,
+    pub frame_index: usize,
+}
+
+/// A cached and processed image, in BGRA format
+pub struct RenderImage {
+    loop_count: crate::ImageLoopCount,
+    /// The ID associated with this image
+    pub id: ImageId,
+    /// The scale factor of this image on render.
+    pub(crate) scale_factor: f32,
+    data: Arc<SmallVec<[Frame; 1]>>,
+    animation: Option<Arc<crate::ImageAnimation>>,
+    pub(crate) atlas_lifetime: Option<Arc<()>>,
+}
+
+impl PartialEq for RenderImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for RenderImage {}
+
+impl RenderImage {
+    /// Create a new image from the given data.
+    pub fn new(data: impl Into<SmallVec<[Frame; 1]>>) -> Self {
+        Self {
+            id: ImageId::allocate(),
+            loop_count: crate::ImageLoopCount::Infinite,
+            scale_factor: 1.0,
+            data: Arc::new(data.into()),
+            animation: None,
+            atlas_lifetime: None,
+        }
+    }
+
+    /// The asynchronous animation source, if this image is an animation poster.
+    pub fn animation(&self) -> Option<&Arc<crate::ImageAnimation>> {
+        self.animation.as_ref()
+    }
+
+    /// Sets the playback limit for resident frames. Custom images loop infinitely
+    /// unless configured otherwise. Encoded animations use their source metadata.
+    pub fn with_loop_count(mut self, loop_count: crate::ImageLoopCount) -> Self {
+        self.loop_count = loop_count;
+        self
+    }
+
+    /// Number of complete plays before stopping on the last frame.
+    pub fn loop_count(&self) -> crate::ImageLoopCount {
+        self.animation
+            .as_ref()
+            .map_or(self.loop_count, |source| source.loop_count())
+    }
+
+    pub(crate) fn with_animation(&self, animation: Arc<crate::ImageAnimation>) -> Self {
+        Self {
+            loop_count: self.loop_count,
+            id: self.id,
+            scale_factor: self.scale_factor,
+            data: self.data.clone(),
+            animation: Some(animation),
+            atlas_lifetime: self.atlas_lifetime.clone(),
+        }
+    }
+
+    /// Convert this image into a byte slice.
+    pub fn as_bytes(&self, frame_index: usize) -> Option<&[u8]> {
+        self.data
+            .get(frame_index)
+            .map(|frame| frame.buffer().as_raw().as_slice())
+    }
+
+    /// Get the size of this image, in pixels.
+    pub fn size(&self, frame_index: usize) -> Size<DevicePixels> {
+        self.data
+            .get(frame_index)
+            .map(|frame| {
+                let (width, height) = frame.buffer().dimensions();
+                size(width.into(), height.into())
+            })
+            .unwrap_or_default()
+    }
+
+    /// Get the size of this image, in pixels for display, adjusted for the scale factor.
+    pub(crate) fn render_size(&self, frame_index: usize) -> Size<Pixels> {
+        self.size(frame_index)
+            .map(|v| (v.0 as f32 / self.scale_factor).into())
+    }
+
+    /// Get the delay of this frame from the previous
+    pub fn delay(&self, frame_index: usize) -> Delay {
+        self.data
+            .get(frame_index)
+            .map(|frame| frame.delay())
+            .unwrap_or(Delay::from_numer_denom_ms(100, 1))
+    }
+
+    /// Number of resident frames in this image. An asynchronous animation poster
+    /// contains one frame; use [`ImageAnimation::frame_count`](crate::ImageAnimation::frame_count)
+    /// for its full animation length.
+    pub fn frame_count(&self) -> usize {
+        self.data.len()
+    }
+}
+
+impl fmt::Debug for RenderImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImageData")
+            .field("id", &self.id)
+            .field("size", &self.data.first().map(|f| f.buffer().dimensions()))
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smallvec::SmallVec;
+
+    #[test]
+    fn empty_render_image_does_not_panic() {
+        let image = RenderImage::new(SmallVec::new());
+        assert_eq!(image.frame_count(), 0);
+        assert_eq!(image.size(0), Size::default());
+        assert_eq!(image.as_bytes(0), None);
+        assert_eq!(image.render_size(0), Size::default());
+        assert_eq!(image.delay(0), Delay::from_numer_denom_ms(100, 1));
+        let _ = format!("{image:?}");
+    }
+}

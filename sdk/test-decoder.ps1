@@ -1,6 +1,5 @@
 [CmdletBinding()]
 param(
-    [string]$PluginRepository = (Join-Path (Split-Path $PSScriptRoot -Parent) '../MewZich-plugins'),
     [ValidateRange(1,100)][int]$CpuPercent = 20,
     [ValidateRange(64,65536)][int]$MemoryMiB = 2048
 )
@@ -10,8 +9,9 @@ $root = Split-Path $PSScriptRoot -Parent
 $scratchBase = if ($env:PI_SCRATCH_DIR) { $env:PI_SCRATCH_DIR } else { [IO.Path]::GetTempPath() }
 $scratch = Join-Path $scratchBase 'mewzich-codec-smoke'
 New-Item -ItemType Directory -Force $scratch | Out-Null
-$reference = Join-Path $PluginRepository 'native-wav-reference/src/lib.rs'
-if (-not (Test-Path $reference)) { throw 'The sibling plugin repository must contain native-wav-reference/src/lib.rs.' }
+# Test-only fixture for the codec-host smoke run; never packaged or published.
+$reference = Join-Path $PSScriptRoot 'fixtures/wav-pcm16/lib.rs'
+if (-not (Test-Path $reference)) { throw 'Codec smoke fixture sdk/fixtures/wav-pcm16/lib.rs is missing.' }
 if (-not ('ResourceJob' -as [type])) { Add-Type -Path (Join-Path $root 'scripts/ResourceJob.cs') }
 function Quote-Literal([string]$Value) { "'" + $Value.Replace("'", "''") + "'" }
 $qRoot = Quote-Literal $root

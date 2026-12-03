@@ -1,0 +1,30 @@
+[package]
+name = "gpui_effects"
+version = "0.1.0"
+publish.workspace = true
+edition.workspace = true
+license = "MIT"
+authors = ["cradiy <cradiy.rs@gmail.com>"]
+readme = "README.md"
+
+[dependencies]
+anyhow.workspace = true
+smallvec.workspace = true
+accesskit.workspace = true
+gpui.workspace = true
+image.workspace = true
+refineable.workspace = true
+scheduler.workspace = true
+uic_macros.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+gpui_wgpu.workspace = true
+bytemuck = "1"
+gpui = { workspace = true, features = ["test-support", "automation"] }
+gpui_platform = { workspace = true, features = ["font-kit", "wayland"] }
+naga.workspace = true
+pollster.workspace = true
+wgpu.workspace = true

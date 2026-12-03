@@ -12,8 +12,10 @@ path = "src/main.rs"
 [dependencies]
 mewzich-core = { path = "../mewzich-core" }
 mewzich-decoder-sdk = { path = "../mewzich-decoder-sdk" }
-gpui = { version = "=0.2.2", default-features = false }
-gpui_platform = { git = "https://github.com/cradiy/gpui-fusion", rev = "343388927459765a6b91b33f4e01b792150aaf18", default-features = false }
+gpui = { path = "../../vendor/gpui-fusion/crates/gpui", default-features = false }
+gpui_platform = { path = "../../vendor/gpui-fusion/crates/gpui_platform", default-features = false }
+# Lucide SVGs (ISC) replace text glyphs that the UI fonts lack.
+gpui_icons = { path = "../../vendor/gpui-fusion/crates/gpui_icons", default-features = false, features = ["lucide-common", "lucide-media", "lucide-misc", "lucide-editing"] }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,15 +27,15 @@ unicode-segmentation = "1"
 raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }
+gpui = { path = "../../vendor/gpui-fusion/crates/gpui", default-features = false, features = ["windows-manifest"] }
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 # Keep WGPU's D3D12 interface types aligned; CPAL still uses windows 0.54.
 windows = { version = "=0.62.2", default-features = false, features = ["Win32_Foundation"] }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui = { version = "=0.2.2", default-features = false, features = ["font-kit"] }
-gpui_platform = { git = "https://github.com/cradiy/gpui-fusion", rev = "343388927459765a6b91b33f4e01b792150aaf18", default-features = false, features = ["font-kit"] }
+gpui = { path = "../../vendor/gpui-fusion/crates/gpui", default-features = false, features = ["font-kit"] }
+gpui_platform = { path = "../../vendor/gpui-fusion/crates/gpui_platform", default-features = false, features = ["font-kit"] }
 
 keyring = { version = "3", default-features = false, features = ["apple-native"] }
 [build-dependencies]

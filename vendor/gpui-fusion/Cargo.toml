@@ -1,0 +1,466 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/collections",
+  "crates/gpui",
+  "crates/gpui_android",
+  "crates/gpui_android/examples/hello_android",
+  "crates/gpui_android/examples/media_android",
+  "crates/gpui_android/examples/effects_android",
+  "crates/gpui_automation",
+  "crates/gpui_inspector",
+  "crates/gpui_io",
+  "crates/gpui_icons",
+  "crates/gpui_icons/macros",
+  "crates/gpui_notifications",
+  "crates/gpui_notifications/examples/notifications",
+  "crates/gpui_media",
+  "crates/gpui_media_core",
+  "crates/gpui_media_backend",
+  "crates/gpui_shared_string",
+  "crates/gpui_linux",
+  "crates/gpui_wayland_source",
+  "crates/gpui_macos",
+  "crates/gpui_macros",
+  "crates/gpui_platform",
+  "crates/gpui_tokio",
+  "crates/gpui_util",
+  "crates/gpui_web",
+  "crates/gpui_webview",
+  "crates/gpui_wgpu",
+  "crates/gpui_text",
+  "crates/gpui_render",
+  "crates/gpui_richtext",
+  "crates/scheduler",
+  "crates/sum_tree",
+  "crates/gpui_windows",
+  "crates/http_client",
+  "crates/util_macros",
+  "crates/refineable",
+  "crates/refineable/derive_refineable",
+  "crates/reqwest_client",
+  "crates/gpui_effects",
+  "crates/gpui_3d",
+  "crates/gpui_3d_effects",
+  "crates/gpui_3d_gltf",
+  "uic",
+  "uic/macros",
+]
+
+[workspace.package]
+publish = false
+edition = "2024"
+
+[workspace.dependencies]
+
+#
+# Workspace member crates
+#
+
+collections = { path = "crates/collections", version = "0.1.0" }
+derive_refineable = { path = "crates/refineable/derive_refineable" }
+gpui = { path = "crates/gpui", default-features = false }
+gpui_android = { path = "crates/gpui_android" }
+gpui_io = { path = "crates/gpui_io" }
+gpui_icons = { path = "crates/gpui_icons", default-features = false }
+gpui_icons_macros = { package = "gpui-icons-macros", path = "crates/gpui_icons/macros" }
+gpui_notifications = { path = "crates/gpui_notifications" }
+gpui_media_core = { path = "crates/gpui_media_core" }
+gpui_media_backend = { path = "crates/gpui_media_backend" }
+gpui_shared_string = { path = "crates/gpui_shared_string" }
+gpui_linux = { path = "crates/gpui_linux", default-features = false }
+gpui_wayland_source = { path = "crates/gpui_wayland_source" }
+gpui_macos = { path = "crates/gpui_macos", default-features = false }
+gpui_macros = { path = "crates/gpui_macros" }
+gpui_effects = { path = "crates/gpui_effects" }
+gpui_3d = { path = "crates/gpui_3d" }
+gpui_platform = { path = "crates/gpui_platform", default-features = false }
+gpui_web = { path = "crates/gpui_web", default-features = false }
+gpui_wgpu = { path = "crates/gpui_wgpu" }
+gpui_render = { path = "crates/gpui_render" }
+gpui_windows = { path = "crates/gpui_windows", default-features = false }
+gpui_util = { path = "crates/gpui_util" }
+http_client = { path = "crates/http_client" }
+scheduler = { path = "crates/scheduler" }
+sum_tree = { path = "crates/sum_tree" }
+naga = { version = "30.0.0", features = ["wgsl-in", "msl-out", "hlsl-out"] }
+util_macros = { path = "crates/util_macros" }
+uic_macros = { package = "uic-macros", path = "uic/macros", version = "0.1.0" }
+refineable = { path = "crates/refineable" }
+reqwest_client = { path = "crates/reqwest_client" }
+
+
+#
+# External crates
+#
+
+# Temporarily use Git for the Android empty-text event overflow fix:
+# https://github.com/AccessKit/accesskit/pull/813
+# Keep the core and all adapters on the same source to share AccessKit types.
+# Switch these dependencies back to crates.io together once accesskit_android
+# publishes this fix (expected in 0.9.1), using compatible core/adapter versions.
+accesskit = { git = "https://github.com/AccessKit/accesskit", rev = "115887d84f0254cfcad1d9a79d93bba1fde79e75" }
+accesskit_android = { git = "https://github.com/AccessKit/accesskit", rev = "115887d84f0254cfcad1d9a79d93bba1fde79e75" }
+accesskit_macos = { git = "https://github.com/AccessKit/accesskit", rev = "115887d84f0254cfcad1d9a79d93bba1fde79e75" }
+accesskit_unix = { git = "https://github.com/AccessKit/accesskit", rev = "115887d84f0254cfcad1d9a79d93bba1fde79e75" }
+accesskit_windows = { git = "https://github.com/AccessKit/accesskit", rev = "115887d84f0254cfcad1d9a79d93bba1fde79e75" }
+anyhow = "1.0.86"
+ashpd = { version = "0.13", default-features = false, features = [
+  "async-io",
+  "notification",
+  "open_uri",
+  "file_chooser",
+  "settings",
+  "trash",
+] }
+async-channel = "2.5.0"
+async-task = "4.7"
+backtrace = "0.3"
+base64 = "0.22"
+bevy_mikktspace = { version = "1.0.0", features = [
+  "corrected-edge-sorting",
+  "corrected-vertex-welding",
+] }
+bitflags = "2.6.0"
+bytes = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+core-foundation = "0.10.1"
+core-foundation-sys = "0.8.6"
+objc2-core-video = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-metal = "0.3.2"
+cpal = "0.18.2"
+criterion = { version = "0.5", features = ["html_reports"] }
+ctor = "1.0.13"
+derive_more = { version = "2.1.1", features = [
+  "add",
+  "add_assign",
+  "deref",
+  "deref_mut",
+  "display",
+  "from_str",
+  "mul",
+  "mul_assign",
+  "not",
+] }
+dunce = "1.0"
+env_logger = "0.11"
+futures = "0.3.32"
+futures-concurrency = "7.7.1"
+
+heapless = "0.9.2"
+heck = "0.5"
+hdrhistogram = "7"
+http = "1.1"
+http-body = "1.0"
+image = "0.25.1"
+moxcms = "0.8.1"
+gif = "0.14.2"
+image-webp = "0.2.4"
+indexmap = { version = "2.7.0", features = ["serde"] }
+inventory = "0.3.19"
+itertools = "0.14.0"
+ksni = { version = "0.3.6", default-features = false, features = ["async-io"] }
+libc = "0.2"
+log = { version = "0.4.16", features = ["kv_unstable_serde", "serde"] }
+mach2 = "0.6"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+  "NSAppearance",
+  "NSApplication",
+  "NSRunningApplication",
+  "NSEvent",
+  "NSMenu",
+  "NSPasteboard",
+  "NSScreen",
+  "NSVisualEffectView",
+  "NSButton",
+  "NSCell",
+  "NSControl",
+  "NSGraphics",
+  "NSResponder",
+  "NSView",
+  "NSWindow",
+  "objc2-core-foundation",
+] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = [
+  "NSArray",
+  "NSAttributedString",
+  "NSBundle",
+  "NSCoder",
+  "NSData",
+  "NSDate",
+  "NSDictionary",
+  "NSEnumerator",
+  "NSError",
+  "NSGeometry",
+  "NSNotification",
+  "NSNull",
+  "NSObjCRuntime",
+  "NSObject",
+  "NSProcessInfo",
+  "NSRange",
+  "NSRunLoop",
+  "NSString",
+  "NSURL",
+  "NSUndoManager",
+  "NSUserDefaults",
+  "NSValue",
+  "objc2-core-foundation",
+  "std",
+] }
+parking_lot = "0.12.1"
+postage = { version = "0.5", features = ["futures-traits"] }
+proc-macro2 = "1.0.93"
+profiling = "1"
+# replace this with main when #635 is merged
+proptest = { git = "https://github.com/proptest-rs/proptest", rev = "3dca198a8fef1b32e3a66f1e1897c955b4dc5b5b", features = [
+  "attr-macro",
+] }
+pollster = "0.4.0"
+quote = "1.0.9"
+rand = "0.9"
+rayon = "1.8"
+regex = "1.5"
+reqwest = { version = "0.13.4", features = [
+  "http2",
+  "multipart",
+  "socks",
+  "stream",
+  "charset",
+] }
+resvg = { version = "0.46.0", default-features = false, features = [
+  "text",
+  "system-fonts",
+  "memmap-fonts",
+  "raster-images",
+] }
+rustc-hash = "2.1.0"
+rustls = { version = "0.23.26" }
+rustls-platform-verifier = "0.7.1"
+# WARNING: If you change this, you must also publish a new version of gpui-scap to crates.io
+scap = { git = "https://github.com/cradiy/scap.git", rev = "c94020e8542415fe676e4cfb804f4b5edcb1fe3d", default-features = false, package = "gpui-scap", version = "0.0.9-gpui" }
+schemars = { version = "1.0", features = ["indexmap2"] }
+semver = { version = "1.0", features = ["serde"] }
+serde = { version = "1.0.221", features = ["derive", "rc"] }
+serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+sha2 = "0.10"
+slotmap = "1.0.6"
+smallvec = { version = "1.6", features = ["union", "const_new"] }
+smol = "2.0"
+stacksafe = "1.0.2"
+strum = { version = "0.28", features = ["derive"] }
+syn = { version = "2.0.101", features = ["full", "extra-traits", "visit-mut"] }
+tempfile = "3.20.0"
+thiserror = "2.0.12"
+tokio = { version = "1" }
+tracing = "0.1.40"
+unicode-segmentation = "1.10"
+url = "2.2"
+ureq = { version = "3.3", default-features = false, features = ["rustls"] }
+usvg = { version = "0.46.0", default-features = false }
+uuid = { version = "1.1.2", features = ["v4", "v5", "v7", "serde"] }
+which = "6.0.0"
+wasm-bindgen = "0.2.120"
+web-time = "1.1.0"
+wgpu = "30.0.1"
+windows-core = "0.61"
+
+
+[workspace.dependencies.windows]
+version = "0.61"
+features = [
+  "Foundation_Numerics",
+  "Globalization_DateTimeFormatting",
+  "Storage_Search",
+  "Storage_Streams",
+  "System_Threading",
+  "UI_ViewManagement",
+  "Wdk_System_SystemServices",
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Direct3D_Fxc",
+  "Win32_Graphics_DirectComposition",
+  "Win32_Graphics_DirectWrite",
+  "Win32_Graphics_DirectManipulation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Imaging",
+  "Win32_Graphics_Hlsl",
+  "Win32_Networking_WinSock",
+  "Win32_Security",
+  "Win32_Security_Credentials",
+  "Win32_Security_Cryptography",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_DataExchange",
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_Performance",
+  "Win32_System_Pipes",
+  "Win32_System_RestartManager",
+  "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_System_WinRT",
+  "Win32_UI_Controls",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_Ime",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Input_Pointer",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Media",
+]
+
+[patch.crates-io]
+async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
+async-task = { git = "https://github.com/smol-rs/async-task.git", rev = "b4486cd71e4e94fbda54ce6302444de14f4d190e" }
+windows-capture = { git = "https://github.com/zed-industries/windows-capture.git", rev = "f0d6c1b6691db75461b732f6d5ff56eed002eeb9" }
+calloop = { git = "https://github.com/zed-industries/calloop" }
+
+[profile.dev]
+split-debuginfo = "unpacked"
+incremental = true
+codegen-units = 16
+debug = "limited"
+
+# mirror configuration for crates compiled for the build platform
+# (without this cargo will compile ~400 crates twice)
+[profile.dev.build-override]
+codegen-units = 16
+split-debuginfo = "unpacked"
+debug = "limited"
+
+# "debug" is a reserved profile name.
+[profile.dbg]
+inherits = "dev"
+debug = "full"
+
+[profile.dbg.build-override]
+debug = "full"
+
+[profile.dev.package]
+# proc-macros start
+gpui_macros = { opt-level = 3 }
+derive_refineable = { opt-level = 3 }
+util_macros = { opt-level = 3 }
+quote = { opt-level = 3 }
+syn = { opt-level = 3 }
+proc-macro2 = { opt-level = 3 }
+# proc-macros end
+
+taffy = { opt-level = 3 }
+resvg = { opt-level = 3 }
+tiny-skia = { opt-level = 3 }
+tiny-skia-path = { opt-level = 3 }
+serde_json = { opt-level = 3 }
+# Text shaping and font fallback run on the input frame's critical path.
+cosmic-text = { opt-level = 3 }
+harfrust = { opt-level = 3 }
+skrifa = { opt-level = 3 }
+read-fonts = { opt-level = 3 }
+font-types = { opt-level = 3 }
+swash = { opt-level = 3 }
+vello_cpu = { opt-level = 3 }
+vello_common = { opt-level = 3 }
+fearless_simd = { opt-level = 3 }
+color = { opt-level = 3 }
+peniko = { opt-level = 3 }
+servo-canvas = { opt-level = 3 }
+webrender = { opt-level = 3 }
+webrender_api = { opt-level = 3 }
+fontdb = { opt-level = 3 }
+unicode-bidi = { opt-level = 3 }
+unicode-linebreak = { opt-level = 3 }
+unicode-segmentation = { opt-level = 3 }
+rangemap = { opt-level = 3 }
+smol_str = { opt-level = 3 }
+# UI interaction paths need modest optimization even in debug builds. This keeps
+# debug assertions and symbols while avoiding frame stalls in pointer-driven controls.
+gpui = { opt-level = 1 }
+gpui_linux = { opt-level = 1 }
+gpui_platform = { opt-level = 1 }
+gpui_wgpu = { opt-level = 1 }
+uic = { opt-level = 1 }
+# Build single-source-file crates with cg=1 as it helps make `cargo build` of a whole workspace a bit faster
+collections = { codegen-units = 1 }
+refineable = { codegen-units = 1 }
+reqwest_client = { codegen-units = 1 }
+
+[profile.release]
+debug = "limited"
+lto = "thin"
+codegen-units = 1
+
+[profile.release-fast]
+inherits = "release"
+debug = "full"
+lto = false
+codegen-units = 16
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "allow" }
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+
+declare_interior_mutable_const = "deny"
+
+redundant_clone = "deny"
+disallowed_methods = "deny"
+
+# We currently do not restrict any style rules
+# as it slows down shipping code to Zed.
+#
+# Running ./script/clippy can take several minutes, and so it's
+# common to skip that step and let CI do it. Any unexpected failures
+# (which also take minutes to discover) thus require switching back
+# to an old branch, manual fixing, and re-pushing.
+#
+# In the future we could improve this by either making sure
+# Zed can surface clippy errors in diagnostics (in addition to the
+# rust-analyzer errors), or by having CI fix style nits automatically.
+style = { level = "allow", priority = -1 }
+
+# Individual rules that have violations in the codebase:
+type_complexity = "allow"
+let_underscore_future = "allow"
+
+# Motivation: We use `vec![a..b]` a lot when dealing with ranges in text, so
+# warning on this rule produces a lot of noise.
+single_range_in_vec_init = "allow"
+
+# in Rust it can be very tedious to reduce argument count without
+# running afoul of the borrow checker.
+too_many_arguments = "allow"
+
+# We often have large enum variants yet we rarely actually bother with splitting them up.
+large_enum_variant = "allow"
+
+# Boolean expressions can be hard to read, requiring only the minimal form gets in the way
+nonminimal_bool = "allow"
+
+[workspace.metadata.cargo-machete]
+ignored = [
+  "bindgen",
+  "prost_build",
+  "serde",
+  "component",
+  "documented",
+  "sea-orm-macros",
+]
