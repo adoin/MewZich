@@ -96,10 +96,12 @@ impl Palette {
         )
     }
     pub fn raised(self) -> Vec<BoxShadow> {
-        vec![
-            shadow(self.shade(), 3., 4., 10.),
-            shadow(self.highlight(), -2., -2., 8.),
-        ]
+        vec![shadow(
+            self.shade().opacity(self.light(0.55, 0.78)),
+            0.,
+            8.,
+            22.,
+        )]
     }
     pub fn small_shadow(self) -> Vec<BoxShadow> {
         vec![
@@ -141,19 +143,23 @@ pub fn glass_surface(palette: Palette, radius: f32) -> Div {
     div()
         .relative()
         .rounded(px(radius))
-        .bg(palette.surface().opacity(palette.light(0.72, 0.66)))
+        .bg(palette.surface().opacity(palette.light(0.08, 0.07)))
         .border_1()
-        .border_color(palette.glass_edge())
+        .border_color(palette.glass_edge().opacity(palette.light(0.27, 0.18)))
         .shadow(palette.raised())
         .on_paint_before_children(move |bounds, _, window, _| {
             let scale = window.raster_scale_factor();
-            let uniforms =
-                EffectUniforms::new().with_slot(0, [radius * scale, 11. * scale, 22. * scale, 0.]);
+            let tint = palette.surface().to_rgb();
+            let accent = palette.accent().to_rgb();
+            let uniforms = EffectUniforms::new()
+                .with_slot(0, [radius * scale, 19. * scale, 26. * scale, palette.dark])
+                .with_slot(1, [tint.r, tint.g, tint.b, palette.light(0.055, 0.08)])
+                .with_slot(2, [accent.r, accent.g, accent.b, 0.12]);
             window.paint_backdrop_effect(
                 PaintBackdropEffect::new(bounds, px(20.), shader.clone())
                     .uniforms(uniforms)
                     .corner_radii(Corners::all(px(radius)))
-                    .opacity(0.98),
+                    .opacity(0.70),
             );
         })
 }

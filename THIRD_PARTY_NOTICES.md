@@ -6,6 +6,10 @@ This is a focused attribution inventory, not a complete dependency or license au
 
 The desktop manifest uses `gpui = 0.2.2`; the native text-input / IME approach in `crates/mewzich-desktop/src/input.rs` is adapted from the official GPUI `examples/input.rs`, as its source header records. Attribution: Zed Industries and the relevant GPUI contributors. The workspace patches that package to GPUI Fusion revision `343388927459765a6b91b33f4e01b792150aaf18` (`https://github.com/cradiy/gpui-fusion`). This fork retains the GPUI Apache-2.0 license and provides same-window backdrop capture/effect APIs used by the liquid-glass surface. The project's `liquid_glass.wgsl` material is newly authored and does not copy the fork's `gpui_effects` shader sources. Preserve upstream Apache-2.0 notices and license text when redistributing covered material. Local styling and application integration are maintained here.
 
+## Glass-effect design reference
+
+The optical treatment in `crates/mewzich-desktop/src/liquid_glass.wgsl` was independently implemented for GPUI, using `egui-prismglass` 0.4.1 by Kayo Santos (MIT) as a design reference for convex-bezel refraction, edge-localized colour dispersion, and opposing rim highlights. No `egui-prismglass` source code or assets are copied, and the crate is not a dependency. The reference library's license is available at `https://github.com/kayoinreality/egui-prismglass/blob/v0.4.1/LICENSE`.
+
 ## rodio
 
 The desktop manifest pins `rodio = 0.20.1` (RustAudio project, `https://github.com/RustAudio/rodio`). The expected upstream package license expression is `MIT OR Apache-2.0`; use the license expression and texts shipped in the **actual resolved 0.20.1 package** as authority, and retain the chosen license and required notices. This maintenance pass found the local registry index but no downloaded rodio source/archive to confirm its full license metadata or texts, so that release verification remains open. No claim is made that all audio codecs or transitive dependencies share those terms.
