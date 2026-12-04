@@ -36,7 +36,9 @@ if (mode !== '--core') {
   }
   const pluginRoot = process.env.MEWZICH_PLUGIN_ROOT || resolve(root, '..', 'MewZich-plugins');
   run(process.execPath, ['sdk/validate.mjs', pluginRoot]);
-  run('cargo', ['fmt', '--all', '--check']);
+  // Not --all: that also formats vendored path dependencies and overflows the
+  // Windows command line (os error 206).
+  run('cargo', ['fmt', '-p', 'mewzich-core', '-p', 'mewzich-desktop', '-p', 'mewzich-decoder-sdk', '-p', 'mewzich-codec-host', '--check']);
   run('cargo', ['metadata', '--no-deps', '--offline', '--format-version', '1'], true);
 }
 if (mode !== '--validate') {
