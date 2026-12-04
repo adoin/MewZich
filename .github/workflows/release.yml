@@ -48,9 +48,30 @@ jobs:
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: '1.96.0'
+          toolchain: '1.100.1'
           targets: ${{ matrix.target }}
+      - id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            release-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            release-${{ matrix.target }}-
       - run: cargo build --release --locked --jobs 1 --target ${{ matrix.target }} -p mewzich-desktop -p mewzich-codec-host
+      - if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - shell: pwsh
         run: ./scripts/package.ps1 -Platform '${{ matrix.platform }}' -Version $env:RELEASE_VERSION -TargetDirectory 'target/${{ matrix.target }}/release'
       - uses: actions/upload-artifact@v4

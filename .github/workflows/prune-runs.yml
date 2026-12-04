@@ -1,0 +1,47 @@
+name: Prune workflow runs
+# Keeps the newest 3 successful and 3 unsuccessful completed runs across this
+# repository's build workflows, and the newest cargo cache per cache prefix.
+on:
+  workflow_run:
+    workflows: ["Lightweight checks and desktop check", "Desktop release"]
+    types: [completed]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: prune-runs
+  cancel-in-progress: false
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete older runs and superseded caches
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KEEP: '3'
+          SELF_RUN: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # Completed runs of build workflows, newest first. This workflow's own
+          # runs are excluded so they never crowd out real builds.
+          gh api --paginate "repos/$GH_REPO/actions/runs?status=completed&per_page=100" \
+            --jq '.workflow_runs[] | select(.path != ".github/workflows/prune-runs.yml") | [.id, .conclusion, .created_at] | @tsv' \
+            | sort -t$'\t' -k3,3r > runs.tsv
+          delete() { gh api -X DELETE "repos/$GH_REPO/actions/runs/$1" >/dev/null && echo "deleted run $1 ($2)"; }
+          awk -F'\t' '$2=="success"' runs.tsv | tail -n +$((KEEP + 1)) | while IFS=$'\t' read -r id c _; do delete "$id" "$c"; done
+          # Anything not successful (failure, cancelled, timed_out, ...) counts as failed.
+          awk -F'\t' '$2!="success"' runs.tsv | tail -n +$((KEEP + 1)) | while IFS=$'\t' read -r id c _; do delete "$id" "$c"; done
+          # Keep only the latest finished prune run besides this one.
+          gh api --paginate "repos/$GH_REPO/actions/workflows/prune-runs.yml/runs?status=completed&per_page=100" \
+            --jq '.workflow_runs[].id' | grep -vx "$SELF_RUN" | tail -n +2 | while read -r id; do delete "$id" prune; done
+          # Cache keys end in -<run_id>; keep the newest entry per prefix.
+          gh api --paginate "repos/$GH_REPO/actions/caches?per_page=100&sort=created_at&direction=desc" \
+            --jq '.actions_caches[] | [.id, .key] | @tsv' \
+            | awk -F'\t' '{ p = $2; sub(/-[0-9]+$/, "", p); if (seen[p]++) print $1 }' \
+            | while read -r id; do gh api -X DELETE "repos/$GH_REPO/actions/caches/$id" >/dev/null && echo "deleted cache $id"; done

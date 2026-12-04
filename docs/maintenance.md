@@ -18,4 +18,4 @@ Windows 归档未签名。macOS .app 未签名、未公证，可能被 Gatekeepe
 
 ## 初始化与版本
 
-两仓尚无初始 commit，不能生成真实源码 SHA 或远端发行。先由维护者审核源码、许可证与轻量检查，再自行建立初始提交及推送。本轮维护不做 commit/push，不触发 CI/Release。插件 SDK bootstrap 可以暂用 main，但 CI 必须记录实际 resolved 40位 SHA；主仓首次提交后，将插件 sdk-ref.txt 固定为经过验证的 40位 SHA。
+两仓均已推送初始提交，插件 sdk-ref.txt 已固定为主仓真实40位 SHA。宿主插件协议变化时，同步更新该 SHA。commit/push 与 CI/Release 仍需维护者明确指示。
