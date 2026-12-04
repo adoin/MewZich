@@ -23,3 +23,7 @@ The desktop manifest pins `rodio = 0.20.1` (RustAudio project, `https://github.c
 `ultra-bar` and `ultra-bar-plugins` informed architectural choices only. No overall LICENSE was identified in the supplied reference context; this is not permission to copy their implementations. Resource control, packaging, and workflow glue here are independently written. Existing user changes in reference repositories are outside this maintenance scope.
 
 No foobar implementation or binary is licensed for inclusion merely by naming an interface. Before adding any third-party decoder, review its repository/file licenses, attribution, codec patents where applicable, redistribution conditions and any separately licensed SDK. Prefer independent implementation against documented interfaces when copying is not authorized. This file is not legal clearance for an unreviewed dependency or binary.
+
+## Windows installer
+
+The Windows installer is built with Inno Setup 6 (Copyright (C) 1997-2026 Jordan Russell; portions Copyright (C) 2000-2026 Martijn Laan; https://jrsoftware.org/). `installer/languages/ChineseSimplified.isl` is the unmodified Simplified Chinese translation from https://github.com/jrsoftware/issrc (`Files/Languages/ChineseSimplified.isl`, git blob `30d997321197c7c96d8e111e9ddd6c0ca8da5f09`), redistributed under the Inno Setup license with its maintainer header retained. `installer/mewzich.iss` is project-authored.

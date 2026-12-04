@@ -48,10 +48,26 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'chmod failed' }
     }
     Set-Content -LiteralPath (Join-Path $destination 'UNSIGNED.txt') -Value 'Unsigned build. macOS package is not notarized. Keep mewzich-codec-host adjacent to mewzich.'
-    $archive = Join-Path (Resolve-Path $OutputDirectory).Path ($name + $(if ($IsWindows) { '.zip' } else { '.tar.gz' }))
-    if (Test-Path -LiteralPath $archive) { throw 'Refusing to overwrite archive' }
-    if ($IsWindows) { Compress-Archive -LiteralPath $destination -DestinationPath $archive }
-    else { & tar -czf $archive -C $stage $name; if ($LASTEXITCODE -ne 0) { throw 'tar failed' } }
+    $output = (Resolve-Path $OutputDirectory).Path
+    if ($Platform -eq 'windows-x64') {
+        # Per-user Inno Setup installer; both executables land in one folder.
+        $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+        if (-not $iscc) { $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe' }
+        if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw 'Inno Setup 6 (ISCC.exe) is required to build the Windows installer' }
+        $archive = Join-Path $output ($name + '-setup.exe')
+        if (Test-Path -LiteralPath $archive) { throw 'Refusing to overwrite installer' }
+        & $iscc /Qp "/DAppVersion=$Version" "/DSourceDir=$destination" "/O$output" "/F$name-setup" (Join-Path $PSScriptRoot '../installer/mewzich.iss')
+        if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed' }
+        if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw 'Installer was not produced' }
+    } else {
+        # Drag-to-Applications disk image.
+        $archive = Join-Path $output ($name + '.dmg')
+        if (Test-Path -LiteralPath $archive) { throw 'Refusing to overwrite disk image' }
+        & ln -s /Applications (Join-Path $destination 'Applications')
+        if ($LASTEXITCODE -ne 0) { throw 'Applications link failed' }
+        & hdiutil create -volname 'MewZich' -srcfolder $destination -fs HFS+ -format UDZO -ov $archive
+        if ($LASTEXITCODE -ne 0) { throw 'hdiutil failed' }
+    }
     $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     Set-Content -LiteralPath ($archive + '.sha256') -Value "$digest  $([IO.Path]::GetFileName($archive))" -Encoding ascii
     Write-Host "Packaged $archive"
