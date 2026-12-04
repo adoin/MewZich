@@ -39,7 +39,7 @@ jobs:
           awk -F'\t' '$2!="success"' runs.tsv | tail -n +$((KEEP + 1)) | while IFS=$'\t' read -r id c _; do delete "$id" "$c"; done
           # Keep only the latest finished prune run besides this one.
           gh api --paginate "repos/$GH_REPO/actions/workflows/prune-runs.yml/runs?status=completed&per_page=100" \
-            --jq '.workflow_runs[].id' | grep -vx "$SELF_RUN" | tail -n +2 | while read -r id; do delete "$id" prune; done
+            --jq '.workflow_runs[].id' | { grep -vx "$SELF_RUN" || true; } | tail -n +2 | while read -r id; do delete "$id" prune; done
           # Cache keys end in -<run_id>; keep the newest entry per prefix.
           gh api --paginate "repos/$GH_REPO/actions/caches?per_page=100&sort=created_at&direction=desc" \
             --jq '.actions_caches[] | [.id, .key] | @tsv' \
