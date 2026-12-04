@@ -117,6 +117,8 @@ fn artist(value: &Value) -> String {
         value,
         &[
             "singer",
+            // ChKSz 163_search returns `artists` as a plain string.
+            "artists",
             "artist",
             "author",
             "singername",
@@ -261,6 +263,12 @@ mod tests {
         .unwrap();
         assert_eq!(ms[0].duration_secs, Some(294));
         assert_eq!(ms[0].singer, "人");
+        let netease = parse_search(
+            &json!({"code":200,"data":[{"id":1,"name":"歌","artists":"周杰伦","album":"专辑"}]}),
+            Platform::Netease,
+        )
+        .unwrap();
+        assert_eq!(netease[0].singer, "周杰伦");
         let q = parse_search(
             &json!({"list":[{"mid":"abc","name":"歌","singer":"人"}]}),
             Platform::Qq,

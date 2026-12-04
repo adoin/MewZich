@@ -105,12 +105,26 @@ impl MusicApp {
                     .flex()
                     .gap_1()
                     .pl_2()
+                    .child(
+                        theme::button("aggregate", "聚合", p, self.aggregate)
+                            .text_size(px(12.))
+                            .py_2()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.busy {
+                                    return;
+                                }
+                                this.aggregate = true;
+                                this.results.clear();
+                                this.results_title = "搜索结果".into();
+                                this.change_page(Page::Discover, cx);
+                            })),
+                    )
                     .children(Platform::ALL.into_iter().map(|platform| {
                         theme::button(
                             platform.tag(),
                             platform.label(),
                             p,
-                            self.platform == platform,
+                            !self.aggregate && self.platform == platform,
                         )
                         .text_size(px(12.))
                         .py_2()
@@ -119,6 +133,7 @@ impl MusicApp {
                                 return;
                             }
                             this.platform = platform;
+                            this.aggregate = false;
                             this.results.clear();
                             this.results_title = "搜索结果".into();
                             this.change_page(Page::Discover, cx);
@@ -139,10 +154,10 @@ impl MusicApp {
         let favorite = self.prefs.favorites.iter().any(|t| t.key() == track.key());
         let download = track.clone();
         let save = track.clone();
-        let artist = if track.singer.is_empty() {
-            track.platform.label().to_owned()
-        } else {
-            track.singer.clone()
+        let artist = match (track.singer.is_empty(), self.results_mixed) {
+            (true, _) => track.platform.label().to_owned(),
+            (false, true) => format!("{} · {}", track.singer, track.platform.label()),
+            (false, false) => track.singer.clone(),
         };
         div()
             .id(("track", index))

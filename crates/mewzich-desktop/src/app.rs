@@ -60,6 +60,10 @@ pub struct MusicApp {
     #[cfg(target_os = "windows")]
     backdrop_sampler: crate::window_chrome::BackdropSampler,
     pub platform: Platform,
+    /// Search every online platform instead of `platform`.
+    pub aggregate: bool,
+    /// Current results come from more than one platform; rows show the source.
+    pub results_mixed: bool,
     pub results: Vec<Track>,
     pub results_title: String,
     pub queue: Vec<Track>,
@@ -213,6 +217,8 @@ impl MusicApp {
             #[cfg(target_os = "windows")]
             backdrop_sampler: crate::window_chrome::BackdropSampler::new(),
             platform: Platform::Netease,
+            aggregate: false,
+            results_mixed: false,
             results: Vec::new(),
             results_title: "搜索结果".into(),
             queue: Vec::new(),
@@ -433,7 +439,12 @@ impl MusicApp {
             return;
         }
         let next_id = self.search_id + 1;
-        if self.request(Job::Search(next_id, self.platform, keyword), true, cx) {
+        let job = if self.aggregate {
+            Job::SearchAll(next_id, keyword)
+        } else {
+            Job::Search(next_id, self.platform, keyword)
+        };
+        if self.request(job, true, cx) {
             self.search_id = next_id;
             self.change_page(Page::Discover, cx);
         }
@@ -682,6 +693,9 @@ impl MusicApp {
                 self.plugin_started = Instant::now();
             }
             Event::Results(id, title, tracks) if id == self.search_id => {
+                self.results_mixed = tracks
+                    .first()
+                    .is_some_and(|first| tracks.iter().any(|t| t.platform != first.platform));
                 self.results = tracks;
                 self.results_title = title;
                 self.change_page(Page::Discover, cx);

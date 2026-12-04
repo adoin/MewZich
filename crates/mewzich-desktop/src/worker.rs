@@ -29,6 +29,8 @@ pub enum Job {
     Save(Preferences),
     SaveBeforeExit(Preferences),
     Search(u64, Platform, String),
+    /// Every online platform; results interleaved and de-duplicated.
+    SearchAll(u64, String),
     Playlist(u64, String),
     Resolve(u64, Track, Quality),
     Lyrics(u64, String),
@@ -186,6 +188,25 @@ fn run(jobs: Receiver<Job>, events: mpsc::Sender<Event>) {
                         tracks,
                     ));
                 }
+                Job::SearchAll(sequence, keyword) => {
+                    let api = client(&mut api)?;
+                    let mut lists = Vec::new();
+                    let mut failed = Vec::new();
+                    for platform in Platform::ALL {
+                        match api.search(platform, &keyword) {
+                            Ok(tracks) => lists.push(tracks),
+                            Err(_) => failed.push(platform.label()),
+                        }
+                    }
+                    if lists.is_empty() {
+                        return Err("所有平台搜索均失败，请稍后重试".into());
+                    }
+                    let mut title = format!("“{keyword}” 的聚合搜索结果");
+                    if !failed.is_empty() {
+                        title.push_str(&format!("（{} 失败）", failed.join("、")));
+                    }
+                    let _ = events.send(Event::Results(sequence, title, interleave(lists)));
+                }
                 Job::Playlist(sequence, id) => {
                     let (title, tracks) =
                         client(&mut api)?.playlist(&id).map_err(|e| e.to_string())?;
@@ -259,6 +280,34 @@ fn download_loop(transfers: Receiver<Transfer>, directory: PathBuf, events: mpsc
             Err(error) => {
                 let _ = events.send(Event::DownloadFailed(key, error));
             }
+        }
+    }
+}
+
+/// Round-robin merge so each platform's best matches lead, dropping repeats of
+/// the same title and artist (first platform in `Platform::ALL` order wins).
+fn interleave(lists: Vec<Vec<Track>>) -> Vec<Track> {
+    let normalize = |text: &str| {
+        text.chars()
+            .filter(|c| !c.is_whitespace())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut lists: Vec<_> = lists.into_iter().map(Vec::into_iter).collect();
+    let mut merged = Vec::new();
+    loop {
+        let mut progressed = false;
+        for list in &mut lists {
+            if let Some(track) = list.next() {
+                progressed = true;
+                if seen.insert((normalize(&track.name), normalize(&track.singer))) {
+                    merged.push(track);
+                }
+            }
+        }
+        if !progressed {
+            return merged;
         }
     }
 }
